@@ -93,10 +93,18 @@ export function isRewardAdReady(): boolean {
 
 let interstitialAd: InterstitialAd | null = null;
 let isInterstitialLoaded = false;
+let isInterstitialLoading = false;
+let isInterstitialShowing = false;
 
 export function loadInterstitialAd(): Promise<void> {
     return new Promise((resolve, reject) => {
+        if (isInterstitialLoading) {
+            // If already loading, don't start another load loop.
+            resolve();
+            return;
+        }
         try {
+            isInterstitialLoading = true;
             interstitialAd = InterstitialAd.createForAdRequest(INTERSTITIAL_AD_UNIT_ID, {
                 keywords: ['math', 'education', 'puzzle', 'brain'],
             });
@@ -105,18 +113,9 @@ export function loadInterstitialAd(): Promise<void> {
                 AdEventType.LOADED,
                 () => {
                     isInterstitialLoaded = true;
+                    isInterstitialLoading = false;
                     unsubLoaded();
                     resolve();
-                },
-            );
-
-            const unsubClosed = interstitialAd.addAdEventListener(
-                AdEventType.CLOSED,
-                () => {
-                    isInterstitialLoaded = false;
-                    unsubClosed();
-                    // Pre-load next one silently
-                    loadInterstitialAd().catch(() => { });
                 },
             );
 
@@ -125,10 +124,12 @@ export function loadInterstitialAd(): Promise<void> {
             setTimeout(() => {
                 if (!isInterstitialLoaded) {
                     unsubLoaded();
+                    isInterstitialLoading = false;
                     reject(new Error('Interstitial ad load timeout'));
                 }
             }, 10000);
         } catch (error) {
+            isInterstitialLoading = false;
             reject(error);
         }
     });
@@ -141,13 +142,19 @@ export function showInterstitialAd(): Promise<void> {
             resolve();
             return;
         }
+        if (isInterstitialShowing) {
+            resolve();
+            return;
+        }
 
         try {
+            isInterstitialShowing = true;
             const unsubClosed = interstitialAd.addAdEventListener(
                 AdEventType.CLOSED,
                 () => {
                     unsubClosed();
                     isInterstitialLoaded = false;
+                    isInterstitialShowing = false;
                     loadInterstitialAd().catch(() => { });
                     resolve();
                 },
@@ -156,6 +163,7 @@ export function showInterstitialAd(): Promise<void> {
             interstitialAd.show();
         } catch (error) {
             isInterstitialLoaded = false;
+            isInterstitialShowing = false;
             resolve(); // Don't block on failure
         }
     });
@@ -167,10 +175,17 @@ let appOpenAd: AppOpenAd | null = null;
 let isAppOpenLoaded = false;
 let appOpenLoadTime = 0;
 const APP_OPEN_AD_EXPIRY = 4 * 60 * 60 * 1000; // 4 hours
+let isAppOpenLoading = false;
+let isAppOpenShowing = false;
 
 export function loadAppOpenAd(): Promise<void> {
     return new Promise((resolve, reject) => {
+        if (isAppOpenLoading) {
+            resolve();
+            return;
+        }
         try {
+            isAppOpenLoading = true;
             appOpenAd = AppOpenAd.createForAdRequest(APP_OPEN_AD_UNIT_ID, {
                 keywords: ['math', 'education', 'puzzle', 'brain'],
             });
@@ -180,17 +195,9 @@ export function loadAppOpenAd(): Promise<void> {
                 () => {
                     isAppOpenLoaded = true;
                     appOpenLoadTime = Date.now();
+                    isAppOpenLoading = false;
                     unsubLoaded();
                     resolve();
-                },
-            );
-
-            const unsubClosed = appOpenAd.addAdEventListener(
-                AdEventType.CLOSED,
-                () => {
-                    isAppOpenLoaded = false;
-                    unsubClosed();
-                    loadAppOpenAd().catch(() => { });
                 },
             );
 
@@ -199,10 +206,12 @@ export function loadAppOpenAd(): Promise<void> {
             setTimeout(() => {
                 if (!isAppOpenLoaded) {
                     unsubLoaded();
+                    isAppOpenLoading = false;
                     reject(new Error('App Open ad load timeout'));
                 }
             }, 10000);
         } catch (error) {
+            isAppOpenLoading = false;
             reject(error);
         }
     });
@@ -212,6 +221,10 @@ export function showAppOpenAd(): Promise<void> {
     return new Promise((resolve) => {
         // Check if ad is loaded and not expired
         if (!appOpenAd || !isAppOpenLoaded) {
+            resolve();
+            return;
+        }
+        if (isAppOpenShowing) {
             resolve();
             return;
         }
@@ -225,11 +238,13 @@ export function showAppOpenAd(): Promise<void> {
         }
 
         try {
+            isAppOpenShowing = true;
             const unsubClosed = appOpenAd.addAdEventListener(
                 AdEventType.CLOSED,
                 () => {
                     unsubClosed();
                     isAppOpenLoaded = false;
+                    isAppOpenShowing = false;
                     loadAppOpenAd().catch(() => { });
                     resolve();
                 },
@@ -238,6 +253,7 @@ export function showAppOpenAd(): Promise<void> {
             appOpenAd.show();
         } catch (error) {
             isAppOpenLoaded = false;
+            isAppOpenShowing = false;
             resolve();
         }
     });

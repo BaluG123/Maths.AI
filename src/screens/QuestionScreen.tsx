@@ -110,6 +110,8 @@ export default function QuestionScreen({ navigation }: any) {
     const { user, isSignedIn, signInWithGoogle } = useAuth();
     const { playCorrectSound, playWrongSound, playLevelUpSound } = useSound();
     const flatListRef = useRef<FlatList>(null);
+    const isMountedRef = useRef(true);
+    const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
     const [questions, setQuestions] = useState<Question[]>([]);
     const [currentIndex, setCurrentIndex] = useState(0);
@@ -142,6 +144,7 @@ export default function QuestionScreen({ navigation }: any) {
     const feedbackSlide = useRef(new Animated.Value(50)).current;
 
     useEffect(() => {
+        isMountedRef.current = true;
         initQuestions();
         loadRewardAd().catch(() => { });
         loadInterstitialAd().catch(() => { });
@@ -167,6 +170,11 @@ export default function QuestionScreen({ navigation }: any) {
                 Animated.timing(dotScale, { toValue: 1, duration: 800, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
             ]),
         ).start();
+        return () => {
+            isMountedRef.current = false;
+            for (const tId of timeoutsRef.current) clearTimeout(tId);
+            timeoutsRef.current = [];
+        };
     }, []);
 
     const animateCardEntrance = () => {
@@ -188,11 +196,24 @@ export default function QuestionScreen({ navigation }: any) {
         const allQuestions = (questionsData as Question[]).filter(
             q => !completed.includes(q.id),
         );
+        if (!isMountedRef.current) return;
+
+        if (allQuestions.length === 0) {
+            setQuestions([]);
+            // Avoid FlatList initialScrollIndex crash when no items exist
+            Alert.alert(t('quiz.congrats'), t('quiz.completed_all'), [
+                { text: t('common.back'), onPress: () => navigation.goBack() },
+            ]);
+            return;
+        }
+
         setQuestions(allQuestions);
 
         const s = await getUserScore();
+        if (!isMountedRef.current) return;
         setScore(s);
         const st = await getUserStreak();
+        if (!isMountedRef.current) return;
         setStreak(st);
         setLevelNumber(completed.length + 1);
     };
@@ -229,7 +250,8 @@ export default function QuestionScreen({ navigation }: any) {
         ]).start();
 
         // Auto-dismiss
-        setTimeout(() => {
+        const tId = setTimeout(() => {
+            if (!isMountedRef.current) return;
             Animated.parallel([
                 Animated.timing(feedbackOpacity, { toValue: 0, duration: 300, useNativeDriver: true }),
                 Animated.timing(feedbackSlide, { toValue: -30, duration: 300, useNativeDriver: true }),
@@ -237,6 +259,7 @@ export default function QuestionScreen({ navigation }: any) {
                 setFeedbackType(null);
             });
         }, type === 'correct' ? 1200 : 1800);
+        timeoutsRef.current.push(tId);
     };
 
     // ─── Rate App ───────────────────────────────────────────────
@@ -380,14 +403,22 @@ export default function QuestionScreen({ navigation }: any) {
         setIsLoading(true);
         setCurrentIndex(nextIndex);
 
-        setTimeout(() => {
-            flatListRef.current?.scrollToIndex({ index: nextIndex, animated: true });
+        const scrollTimeout = setTimeout(() => {
+            try {
+                flatListRef.current?.scrollToIndex({ index: nextIndex, animated: true });
+            } catch {
+                // If the list is temporarily unable to scroll (rare timing/layout cases),
+                // we fail gracefully instead of crashing the app.
+            }
         }, 100);
+        timeoutsRef.current.push(scrollTimeout);
 
-        setTimeout(() => {
+        const loadingTimeout = setTimeout(() => {
+            if (!isMountedRef.current) return;
             setIsLoading(false);
             playLevelUpSound();
         }, LOADING_DELAY);
+        timeoutsRef.current.push(loadingTimeout);
     };
 
     const handleWatchAd = async (questionId: string) => {
@@ -688,26 +719,38 @@ export default function QuestionScreen({ navigation }: any) {
             </View>
 
             {/* Horizontal FlatList — One question per page */}
-            <FlatList
-                ref={flatListRef}
-                data={questions.slice(0, 1000)}
-                renderItem={renderQuestionItem}
-                keyExtractor={(item) => item.id}
-                horizontal
-                pagingEnabled
-                scrollEnabled={false}
-                showsHorizontalScrollIndicator={false}
-                initialScrollIndex={0}
-                getItemLayout={(_, index) => ({
-                    length: width,
-                    offset: width * index,
-                    index,
-                })}
-                style={styles.flatList}
-                removeClippedSubviews={true}
-                maxToRenderPerBatch={3}
-                windowSize={5}
-            />
+            {questions.length > 0 ? (
+                <FlatList
+                    ref={flatListRef}
+                    data={questions.slice(0, 1000)}
+                    renderItem={renderQuestionItem}
+                    keyExtractor={(item) => item.id}
+                    horizontal
+                    pagingEnabled
+                    scrollEnabled={false}
+                    showsHorizontalScrollIndicator={false}
+                    initialScrollIndex={0}
+                    onScrollToIndexFailed={() => {
+                        // Prevent fatal crash in production if an edge-case layout race occurs.
+                    }}
+                    getItemLayout={(_, index) => ({
+                        length: width,
+                        offset: width * index,
+                        index,
+                    })}
+                    style={styles.flatList}
+                    removeClippedSubviews={true}
+                    maxToRenderPerBatch={3}
+                    windowSize={5}
+                />
+            ) : (
+                <View style={styles.emptyState}>
+                    <Text style={[styles.emptyTitle, { color: colors.text }]}>{t('quiz.completed_all')}</Text>
+                    <TouchableOpacity onPress={() => navigation.goBack()} style={[styles.emptyBackBtn, { backgroundColor: colors.primary }]}>
+                        <Text style={styles.emptyBackText}>{t('common.back')}</Text>
+                    </TouchableOpacity>
+                </View>
+            )}
 
             {/* ── Feedback Toast Overlay ── */}
             {feedbackType && (
@@ -882,6 +925,28 @@ const styles = StyleSheet.create({
     // ─── FlatList ───────────────────────
     flatList: {
         flex: 1,
+    },
+    emptyState: {
+        flex: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: 24,
+        gap: 14,
+    },
+    emptyTitle: {
+        fontSize: 18,
+        fontWeight: '800',
+        textAlign: 'center',
+    },
+    emptyBackBtn: {
+        paddingVertical: 12,
+        paddingHorizontal: 22,
+        borderRadius: 22,
+    },
+    emptyBackText: {
+        color: '#FFFFFF',
+        fontSize: 15,
+        fontWeight: '800',
     },
 
     // ─── Page Container ─────────────────
