@@ -16,7 +16,7 @@ import NotificationPermissionModal from './src/components/NotificationPermission
 import { loadAppOpenAd, showAppOpenAd } from './src/services/adService';
 
 function AppContent() {
-  const { colors, isDark } = useTheme();
+  const { isDark } = useTheme();
   const [isModalVisible, setIsModalVisible] = React.useState(false);
   const appState = useRef(AppState.currentState);
 

@@ -2,7 +2,7 @@
 // Fixed: overflow hidden on wrapper to prevent square border clipping on Android
 
 import React, { useRef, useEffect } from 'react';
-import { Pressable, Text, View, StyleSheet, Animated, Platform } from 'react-native';
+import { Pressable, Text, View, StyleSheet, Animated } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../context/ThemeContext';
 

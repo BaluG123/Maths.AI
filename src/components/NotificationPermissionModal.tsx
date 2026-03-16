@@ -6,15 +6,11 @@ import {
     Modal,
     TouchableOpacity,
     Animated,
-    Dimensions,
-    Platform,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../context/ThemeContext';
 import { useTranslation } from 'react-i18next';
 import LinearGradient from 'react-native-linear-gradient';
-
-const { width } = Dimensions.get('window');
 
 interface Props {
     isVisible: boolean;

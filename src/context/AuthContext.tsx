@@ -1,6 +1,6 @@
 // Auth Context — Google Sign-In with Firebase Auth
 
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, ReactNode, useRef } from 'react';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import NotificationService from '../services/NotificationService';
@@ -27,6 +27,7 @@ const AuthContext = createContext<AuthContextType>({
 export function AuthProvider({ children }: { children: ReactNode }) {
     const [user, setUser] = useState<FirebaseAuthTypes.User | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+    const userRef = useRef<FirebaseAuthTypes.User | null>(null);
 
     useEffect(() => {
         // Configure Google Sign-In
@@ -41,7 +42,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 if (!currentUser) {
                     await GoogleSignin.signInSilently();
                 }
-            } catch (e) {
+            } catch {
                 // Not signed in silently
             }
         };
@@ -49,8 +50,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         // Listen for auth state changes
         const unsubscribe = auth().onAuthStateChanged(firebaseUser => {
-            const isNewLogin = !user && firebaseUser;
+            const isNewLogin = !userRef.current && firebaseUser;
             setUser(firebaseUser);
+            userRef.current = firebaseUser;
             setIsLoading(false);
 
             if (isNewLogin && firebaseUser.displayName) {

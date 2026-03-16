@@ -1,6 +1,6 @@
 // SettingsScreen — Profile, theme toggle, sound, rank, notifications
 
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
     View,
     Text,
@@ -24,10 +24,10 @@ import {
     getNotificationsEnabled,
     setNotificationsEnabled,
 } from '../utils/storageHelper';
+import { resetGameProgress } from '../utils/storageHelper';
 import { getRankInfo } from '../utils/rankCalculator';
 import { getUserRank } from '../services/firebaseService';
 import { APP_NAME, APP_VERSION } from '../utils/constants';
-import NotificationService from '../services/NotificationService';
 
 export default function SettingsScreen({ navigation }: any) {
     const { t, i18n } = useTranslation();
@@ -59,11 +59,7 @@ export default function SettingsScreen({ navigation }: any) {
         { code: 'ja', name: '日本語 (Japanese)', flag: '🇯🇵' },
     ];
 
-    useEffect(() => {
-        loadData();
-    }, [isSignedIn, user]);
-
-    const loadData = async () => {
+    const loadData = useCallback(async () => {
         const s = await getUserScore();
         setScore(s);
         const completed = await getCompletedQuestions();
@@ -75,14 +71,18 @@ export default function SettingsScreen({ navigation }: any) {
             try {
                 const rankData = await getUserRank(user.uid);
                 setGlobalRank(rankData.rank);
-            } catch (error) {
-                console.error('Failed to load global rank:', error);
+            } catch (_error) {
+                console.error('Failed to load global rank:', _error);
                 setGlobalRank(0);
             }
         } else {
             setGlobalRank(0);
         }
-    };
+    }, [isSignedIn, user]);
+
+    useEffect(() => {
+        loadData();
+    }, [loadData]);
 
     const handleNotificationsToggle = (value: boolean) => {
         setNotificationsEnabledState(value);
@@ -117,7 +117,7 @@ export default function SettingsScreen({ navigation }: any) {
                             await deleteAccount();
                             Alert.alert(t('common.delete_account'), "Your account has been successfully deleted.");
                             navigation.goBack();
-                        } catch (error: any) {
+                        } catch {
                             Alert.alert(
                                 t('common.error'),
                                 t('settings.delete_error')
@@ -297,6 +297,38 @@ export default function SettingsScreen({ navigation }: any) {
                     <SettingRow icon="info-outline" label={t('settings.version')} rightText={APP_VERSION} iconColor={colors.textSecondary} />
                     <SettingRow icon="functions" label={t('settings.app')} rightText={APP_NAME} iconColor={colors.primary} />
 
+                </View>
+
+                {/* Game Section */}
+                <View style={[styles.settingsSection, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]}>
+                    <Text style={[styles.sectionTitle, { color: colors.textMuted }]}>Game</Text>
+                    <TouchableOpacity
+                        onPress={() => {
+                            Alert.alert(
+                                'Reset progress',
+                                'This will reset your level progress and local score on this device. Continue?',
+                                [
+                                    { text: t('common.cancel'), style: 'cancel' },
+                                    {
+                                        text: 'Reset',
+                                        style: 'destructive',
+                                        onPress: async () => {
+                                            await resetGameProgress();
+                                            await loadData();
+                                            Alert.alert('Done', 'Your progress has been reset.');
+                                        },
+                                    },
+                                ],
+                            );
+                        }}
+                    >
+                        <SettingRow
+                            icon="restart-alt"
+                            label="Reset progress"
+                            rightText="Start from level 1"
+                            iconColor={colors.wrong}
+                        />
+                    </TouchableOpacity>
                 </View>
 
                 {/* Sign Out & Delete */}

@@ -47,6 +47,7 @@ export const WRONG_ANSWER_PENALTY = 2;
 // AsyncStorage keys (keep @mathai prefix to preserve user data)
 export const STORAGE_KEYS = {
     COMPLETED_QUESTIONS: '@mathai_completed_questions',
+    COMPLETED_LEVELS: '@mathai_completed_levels',
     THEME_MODE: '@mathai_theme_mode',
     SOUND_ENABLED: '@mathai_sound_enabled',
     NOTIFICATIONS_ENABLED: '@mathai_notifications_enabled',

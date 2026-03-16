@@ -37,18 +37,19 @@ import {
     INTERSTITIAL_FREQUENCY,
 } from '../utils/constants';
 import {
-    getCompletedQuestions,
-    markQuestionCompleted,
     getUserScore,
     setUserScore,
     getUserStreak,
     setUserStreak,
+    getCompletedLevels,
+    markLevelCompleted,
 } from '../utils/storageHelper';
 import { saveUserScore } from '../services/firebaseService';
 import { showRewardAd, loadRewardAd, loadInterstitialAd, showInterstitialAd } from '../services/adService';
 import questionsData from '../data/questions.json';
+import LevelCompleteModal from '../components/LevelCompleteModal';
 
-const { width, height } = Dimensions.get('window');
+const { width } = Dimensions.get('window');
 
 // Lazy-load localized questions & build O(1) lookup map
 let _localizedMap: Map<string, any> | null = null;
@@ -104,7 +105,7 @@ const CELEBRATIONS = [
 // Rate app milestones
 const RATE_APP_MILESTONES = [10, 25, 50];
 
-export default function QuestionScreen({ navigation }: any) {
+export default function QuestionScreen({ navigation, route }: any) {
     const { t, i18n } = useTranslation();
     const { colors } = useTheme();
     const { user, isSignedIn, signInWithGoogle } = useAuth();
@@ -125,7 +126,8 @@ export default function QuestionScreen({ navigation }: any) {
     const [score, setScore] = useState(0);
     const [streak, setStreak] = useState(0);
     const [levelNumber, setLevelNumber] = useState(1);
-    const [questionsAnswered, setQuestionsAnswered] = useState(0);
+    const [showLevelComplete, setShowLevelComplete] = useState(false);
+    const [lastEarnedPoints, setLastEarnedPoints] = useState(0);
 
     // Feedback overlays
     const [feedbackType, setFeedbackType] = useState<'correct' | 'wrong' | null>(null);
@@ -145,7 +147,11 @@ export default function QuestionScreen({ navigation }: any) {
 
     useEffect(() => {
         isMountedRef.current = true;
-        initQuestions();
+        // Route param: open a specific level
+        const initialLevel = route?.params?.levelNumber;
+        const level = typeof initialLevel === 'number' && initialLevel > 0 ? initialLevel : 1;
+        setLevelNumber(level);
+        initLevel(level);
         loadRewardAd().catch(() => { });
         loadInterstitialAd().catch(() => { });
 
@@ -175,9 +181,19 @@ export default function QuestionScreen({ navigation }: any) {
             for (const tId of timeoutsRef.current) clearTimeout(tId);
             timeoutsRef.current = [];
         };
-    }, []);
+    }, [dotScale, headerOpacity, initLevel, levelGlow, route?.params?.levelNumber]);
 
-    const animateCardEntrance = () => {
+    // If user opens a level directly from the map while this screen is mounted
+    useEffect(() => {
+        const lvl = route?.params?.levelNumber;
+        if (typeof lvl === 'number' && lvl > 0 && lvl !== levelNumber) {
+            setLevelNumber(lvl);
+            initLevel(lvl);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [route?.params?.levelNumber]);
+
+    const animateCardEntrance = useCallback(() => {
         cardEntrance.setValue(0);
         Animated.spring(cardEntrance, {
             toValue: 1,
@@ -185,29 +201,23 @@ export default function QuestionScreen({ navigation }: any) {
             friction: 8,
             useNativeDriver: true,
         }).start();
-    };
+    }, [cardEntrance]);
 
     useEffect(() => {
         animateCardEntrance();
-    }, [currentIndex]);
+    }, [animateCardEntrance, currentIndex]);
 
-    const initQuestions = async () => {
-        const completed = await getCompletedQuestions();
-        const allQuestions = (questionsData as Question[]).filter(
-            q => !completed.includes(q.id),
-        );
+    const initLevel = useCallback(async (level: number) => {
+        const q = (questionsData as Question[])[level - 1];
         if (!isMountedRef.current) return;
-
-        if (allQuestions.length === 0) {
-            setQuestions([]);
-            // Avoid FlatList initialScrollIndex crash when no items exist
-            Alert.alert(t('quiz.congrats'), t('quiz.completed_all'), [
+        if (!q) {
+            Alert.alert(t('common.error'), 'Level not found.', [
                 { text: t('common.back'), onPress: () => navigation.goBack() },
             ]);
             return;
         }
-
-        setQuestions(allQuestions);
+        setQuestions([q]);
+        setCurrentIndex(0);
 
         const s = await getUserScore();
         if (!isMountedRef.current) return;
@@ -215,26 +225,25 @@ export default function QuestionScreen({ navigation }: any) {
         const st = await getUserStreak();
         if (!isMountedRef.current) return;
         setStreak(st);
-        setLevelNumber(completed.length + 1);
-    };
+    }, [navigation, t]);
 
-    const animateScore = () => {
+    const animateScore = useCallback(() => {
         Animated.sequence([
             Animated.timing(scoreScale, { toValue: 1.3, duration: 150, useNativeDriver: true }),
             Animated.spring(scoreScale, { toValue: 1, tension: 80, friction: 5, useNativeDriver: true }),
         ]).start();
-    };
+    }, [scoreScale]);
 
-    const animateStreak = () => {
+    const animateStreak = useCallback(() => {
         Animated.sequence([
             Animated.timing(streakBounce, { toValue: 1.4, duration: 200, useNativeDriver: true }),
             Animated.spring(streakBounce, { toValue: 1, tension: 100, friction: 6, useNativeDriver: true }),
         ]).start();
-    };
+    }, [streakBounce]);
 
     // ─── Feedback Toast ─────────────────────────────────────────
 
-    const showFeedback = (type: 'correct' | 'wrong', message: string, points?: number) => {
+    const showFeedback = useCallback((type: 'correct' | 'wrong', message: string, points?: number) => {
         setFeedbackType(type);
         setFeedbackMessage(message);
         setPointsEarned(points || 0);
@@ -260,7 +269,7 @@ export default function QuestionScreen({ navigation }: any) {
             });
         }, type === 'correct' ? 1200 : 1800);
         timeoutsRef.current.push(tId);
-    };
+    }, [feedbackOpacity, feedbackScale, feedbackSlide]);
 
     // ─── Rate App ───────────────────────────────────────────────
 
@@ -310,13 +319,12 @@ export default function QuestionScreen({ navigation }: any) {
                 const earnedPoints = CORRECT_ANSWER_POINTS + streakBonus;
                 const newScore = score + earnedPoints;
                 const newStreak = streak + 1;
-                const newAnswered = questionsAnswered + 1;
                 setScore(newScore);
                 setStreak(newStreak);
                 setUserScore(newScore);
                 setUserStreak(newStreak);
-                markQuestionCompleted(questionId);
-                setQuestionsAnswered(newAnswered);
+                markLevelCompleted(levelNumber);
+                setLastEarnedPoints(earnedPoints);
 
                 animateScore();
                 animateStreak();
@@ -325,25 +333,42 @@ export default function QuestionScreen({ navigation }: any) {
                 const msg = CELEBRATIONS[Math.floor(Math.random() * CELEBRATIONS.length)];
                 showFeedback('correct', msg, earnedPoints);
 
-                // Rate app prompt at milestones
-                maybeShowRateApp(newAnswered);
+                // Rate app prompt at milestones (based on level number)
+                maybeShowRateApp(levelNumber);
 
                 if (isSignedIn && user) {
-                    saveUserScore(
-                        user.uid,
-                        user.displayName || '',
-                        user.photoURL || '',
-                        user.email || '',
-                        newScore,
-                        levelNumber,
-                        levelNumber,
-                        newStreak,
-                    ).catch(() => { });
+                    // Keep leaderboard stats consistent with level progression
+                    getCompletedLevels().then((levels) => {
+                        const answered = levels.length;
+                        saveUserScore(
+                            user.uid,
+                            user.displayName || '',
+                            user.photoURL || '',
+                            user.email || '',
+                            newScore,
+                            answered,
+                            answered,
+                            newStreak,
+                        ).catch(() => { });
+                    }).catch(() => {
+                        saveUserScore(
+                            user.uid,
+                            user.displayName || '',
+                            user.photoURL || '',
+                            user.email || '',
+                            newScore,
+                            levelNumber,
+                            levelNumber,
+                            newStreak,
+                        ).catch(() => { });
+                    });
                 }
 
-                setTimeout(() => {
-                    moveToNextQuestion();
+                const tId = setTimeout(() => {
+                    if (!isMountedRef.current) return;
+                    setShowLevelComplete(true);
                 }, CORRECT_ANSWER_DELAY);
+                timeoutsRef.current.push(tId);
             } else {
                 playWrongSound();
                 setStreak(0);
@@ -370,64 +395,66 @@ export default function QuestionScreen({ navigation }: any) {
                 }
             }
         },
-        [answered, trials, optionStates, score, streak, levelNumber, isSignedIn, user, playCorrectSound, playWrongSound, questionsAnswered],
+        [
+            answered,
+            trials,
+            optionStates,
+            score,
+            streak,
+            levelNumber,
+            isSignedIn,
+            user,
+            playCorrectSound,
+            playWrongSound,
+            animateScore,
+            animateStreak,
+            showFeedback,
+        ],
     );
 
-    const moveToNextQuestion = async () => {
-        const nextIndex = currentIndex + 1;
-
-        if (nextIndex >= questions.length || nextIndex >= 1000) {
+    const goToLevel = useCallback(async (nextLevel: number) => {
+        if (nextLevel > 1000) {
             Alert.alert(t('quiz.congrats'), t('quiz.completed_all'), [
                 { text: t('common.back'), onPress: () => navigation.goBack() },
             ]);
             return;
         }
-
-        const nextLevel = levelNumber + 1;
-        setLevelNumber(nextLevel);
-
         if (nextLevel > FREE_QUESTION_LIMIT && !isSignedIn) {
             setShowSignInModal(true);
             return;
         }
 
-        // Show interstitial ad at natural break points
-        if (questionsAnswered > 0 && questionsAnswered % INTERSTITIAL_FREQUENCY === 0) {
+        // Interstitial at natural break point (level completion)
+        if (nextLevel > 1 && (nextLevel - 1) % INTERSTITIAL_FREQUENCY === 0) {
             try {
                 await showInterstitialAd();
             } catch {
-                // Don't block on ad failure
+                // don't block
             }
         }
 
         setIsLoading(true);
-        setCurrentIndex(nextIndex);
+        setShowLevelComplete(false);
+        setLevelNumber(nextLevel);
+        await initLevel(nextLevel);
 
-        const scrollTimeout = setTimeout(() => {
-            try {
-                flatListRef.current?.scrollToIndex({ index: nextIndex, animated: true });
-            } catch {
-                // If the list is temporarily unable to scroll (rare timing/layout cases),
-                // we fail gracefully instead of crashing the app.
-            }
-        }, 100);
-        timeoutsRef.current.push(scrollTimeout);
-
-        const loadingTimeout = setTimeout(() => {
+        const tId = setTimeout(() => {
             if (!isMountedRef.current) return;
             setIsLoading(false);
             playLevelUpSound();
         }, LOADING_DELAY);
-        timeoutsRef.current.push(loadingTimeout);
-    };
+        timeoutsRef.current.push(tId);
+    }, [initLevel, isSignedIn, navigation, playLevelUpSound, t]);
 
     const handleWatchAd = async (questionId: string) => {
         try {
             const rewarded = await showRewardAd();
             if (rewarded) {
+                if (!isMountedRef.current) return;
                 setShowSolution(prev => ({ ...prev, [questionId]: true }));
             }
         } catch {
+            if (!isMountedRef.current) return;
             setShowSolution(prev => ({ ...prev, [questionId]: true }));
         }
     };
@@ -436,13 +463,13 @@ export default function QuestionScreen({ navigation }: any) {
         try {
             await signInWithGoogle();
             setShowSignInModal(false);
-            moveToNextQuestion();
-        } catch (error) {
+            goToLevel(levelNumber + 1);
+        } catch {
             Alert.alert(t('common.signin_failed'), t('common.try_again'));
         }
     };
 
-    const getDifficultyConfig = (difficulty: string) => {
+    const getDifficultyConfig = useCallback((difficulty: string) => {
         switch (difficulty) {
             case 'hard':
                 return { color: colors.wrong, bg: colors.wrongBg, label: '🔥 Hard' };
@@ -451,11 +478,11 @@ export default function QuestionScreen({ navigation }: any) {
             default:
                 return { color: colors.correct, bg: colors.correctBg, label: '🌱 Easy' };
         }
-    };
+    }, [colors.correct, colors.correctBg, colors.wrong, colors.wrongBg]);
 
     // Progress dots (show up to 7 dots around current question)
     const progressDots = useMemo(() => {
-        const total = Math.min(questions.length, 1000);
+        const total = Math.min(1000, 1000);
         const maxVisible = 7;
         let start = Math.max(0, currentIndex - Math.floor(maxVisible / 2));
         let end = Math.min(total, start + maxVisible);
@@ -463,7 +490,7 @@ export default function QuestionScreen({ navigation }: any) {
             start = Math.max(0, end - maxVisible);
         }
         return { start, end, total };
-    }, [currentIndex, questions.length]);
+    }, [currentIndex]);
 
     const renderQuestionItem = useCallback(({ item, index }: { item: Question; index: number }) => {
         const questionTrials = trials[item.id] || 0;
@@ -513,7 +540,7 @@ export default function QuestionScreen({ navigation }: any) {
                         <View style={styles.qNumberContainer}>
                             <Text style={[styles.qNumberLabel, { color: colors.textMuted }]}>QUESTION</Text>
                             <Text style={[styles.qNumber, { color: colors.primary }]}>
-                                {levelNumber + (index - currentIndex)}
+                                {levelNumber}
                             </Text>
                         </View>
                         <View style={styles.badgeRow}>
@@ -627,7 +654,7 @@ export default function QuestionScreen({ navigation }: any) {
 
                             {triedMaxAndFailed && solutionVisible && (
                                 <TouchableOpacity
-                                    onPress={moveToNextQuestion}
+                                    onPress={() => goToLevel(levelNumber + 1)}
                                     style={[styles.nextButton, { backgroundColor: colors.primary }]}>
                                     <Text style={styles.nextButtonText}>{t('quiz.next')}</Text>
                                     <Icon name="arrow-forward" size={18} color="#FFFFFF" />
@@ -640,7 +667,22 @@ export default function QuestionScreen({ navigation }: any) {
                 </Animated.ScrollView>
             </View>
         );
-    }, [trials, answered, optionStates, showHint, showSolution, currentIndex, levelNumber, colors, i18n.language, cardEntrance]);
+    }, [
+        trials,
+        answered,
+        optionStates,
+        showHint,
+        showSolution,
+        currentIndex,
+        levelNumber,
+        colors,
+        i18n.language,
+        cardEntrance,
+        goToLevel,
+        getDifficultyConfig,
+        handleOptionPress,
+        t,
+    ]);
 
     return (
         <GradientBackground>
@@ -687,8 +729,8 @@ export default function QuestionScreen({ navigation }: any) {
             <View style={styles.progressContainer}>
                 {Array.from({ length: progressDots.end - progressDots.start }).map((_, i) => {
                     const dotIndex = progressDots.start + i;
-                    const isCurrent = dotIndex === currentIndex;
-                    const isPast = dotIndex < currentIndex;
+                    const isCurrent = dotIndex === 0;
+                    const isPast = false;
                     return (
                         <View key={dotIndex} style={styles.dotWrapper}>
                             {isCurrent ? (
@@ -714,7 +756,7 @@ export default function QuestionScreen({ navigation }: any) {
                     );
                 })}
                 <Text style={[styles.progressText, { color: colors.textMuted }]}>
-                    {currentIndex + 1}/{Math.min(questions.length, 1000)}
+                    {levelNumber}/{1000}
                 </Text>
             </View>
 
@@ -813,6 +855,17 @@ export default function QuestionScreen({ navigation }: any) {
                     </View>
                 </View>
             </Modal>
+
+            <LevelCompleteModal
+                visible={showLevelComplete}
+                levelNumber={levelNumber}
+                pointsEarned={lastEarnedPoints}
+                onBackToLevels={() => {
+                    setShowLevelComplete(false);
+                    navigation.goBack();
+                }}
+                onNext={() => goToLevel(levelNumber + 1)}
+            />
         </GradientBackground>
     );
 }

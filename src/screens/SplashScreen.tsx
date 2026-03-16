@@ -1,13 +1,11 @@
 // SplashScreen — Animated MathIQ branding intro
 
 import React, { useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Animated, Easing, Dimensions } from 'react-native';
+import { View, StyleSheet, Animated, Easing, Text } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import LinearGradient from 'react-native-linear-gradient';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { APP_NAME, APP_TAGLINE, SPLASH_DURATION } from '../utils/constants';
-
-const { width, height } = Dimensions.get('window');
 
 export default function SplashScreen({ navigation }: any) {
     const { t } = useTranslation();
@@ -125,7 +123,7 @@ export default function SplashScreen({ navigation }: any) {
 
         // Navigate after splash duration
         const timer = setTimeout(() => {
-            navigation.replace('Home');
+            navigation.replace('Levels');
         }, SPLASH_DURATION);
 
         return () => clearTimeout(timer);
@@ -196,7 +194,7 @@ export default function SplashScreen({ navigation }: any) {
                         transform: [{ translateY: titleTranslate }],
                     },
                 ]}>
-                MathIQ
+                {APP_NAME}
             </Animated.Text>
 
             {/* Tagline */}
@@ -207,6 +205,13 @@ export default function SplashScreen({ navigation }: any) {
                 ]}>
                 {t('common.tagline') || APP_TAGLINE}
             </Animated.Text>
+
+            <Animated.View style={[styles.subLineWrap, { opacity: taglineOpacity }]}>
+                <View style={styles.subLinePill}>
+                    <Icon name="map" size={14} color="rgba(255,255,255,0.85)" />
+                    <Text style={styles.subLineText}>Loading levels…</Text>
+                </View>
+            </Animated.View>
 
             {/* Bottom loading bar */}
             <View style={styles.bottomLoader}>
@@ -274,6 +279,26 @@ const styles = StyleSheet.create({
         fontWeight: '400',
         color: '#8B93B0',
         letterSpacing: 1,
+    },
+    subLineWrap: {
+        marginTop: 14,
+    },
+    subLinePill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        borderRadius: 999,
+        backgroundColor: 'rgba(255,255,255,0.08)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.10)',
+    },
+    subLineText: {
+        color: 'rgba(255,255,255,0.85)',
+        fontSize: 12,
+        fontWeight: '800',
+        letterSpacing: 0.3,
     },
     bottomLoader: {
         position: 'absolute',

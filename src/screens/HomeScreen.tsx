@@ -1,6 +1,6 @@
 // HomeScreen — Main landing screen with branding + Start Challenge CTA + Leaderboard
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
     View,
     Text,
@@ -8,7 +8,6 @@ import {
     TouchableOpacity,
     Animated,
     Easing,
-    Dimensions,
     ScrollView,
     Image,
 } from 'react-native';
@@ -23,8 +22,6 @@ import { getCompletedQuestions } from '../utils/storageHelper';
 import { getUserScore } from '../utils/storageHelper';
 import { getRankInfo } from '../utils/rankCalculator';
 import { getLeaderboard, UserRanking } from '../services/firebaseService';
-
-const { width } = Dimensions.get('window');
 
 export default function HomeScreen({ navigation }: any) {
     const { t } = useTranslation();
@@ -46,6 +43,25 @@ export default function HomeScreen({ navigation }: any) {
             opacity: new Animated.Value(0.15),
         })),
     ).current;
+
+    const loadStats = useCallback(async () => {
+        const completed = await getCompletedQuestions();
+        setCompletedCount(completed.length);
+        const s = await getUserScore();
+        setScore(s);
+    }, []);
+
+    const loadLeaderboard = useCallback(async () => {
+        setLoadingLeaderboard(true);
+        const top10 = await getLeaderboard(10);
+        setLeaderboard(top10);
+        setLoadingLeaderboard(false);
+        Animated.timing(boardFade, {
+            toValue: 1,
+            duration: 800,
+            useNativeDriver: true,
+        }).start();
+    }, [boardFade]);
 
     useEffect(() => {
         loadStats();
@@ -73,26 +89,7 @@ export default function HomeScreen({ navigation }: any) {
                 ]),
             ).start();
         });
-    }, [fadeAnim, slideAnim, buttonScale, floatingAnims]);
-
-    const loadStats = async () => {
-        const completed = await getCompletedQuestions();
-        setCompletedCount(completed.length);
-        const s = await getUserScore();
-        setScore(s);
-    };
-
-    const loadLeaderboard = async () => {
-        setLoadingLeaderboard(true);
-        const top10 = await getLeaderboard(10);
-        setLeaderboard(top10);
-        setLoadingLeaderboard(false);
-        Animated.timing(boardFade, {
-            toValue: 1,
-            duration: 800,
-            useNativeDriver: true,
-        }).start();
-    };
+    }, [fadeAnim, slideAnim, buttonScale, floatingAnims, loadLeaderboard, loadStats]);
 
     // Reload stats when screen focuses
     useEffect(() => {
@@ -101,7 +98,7 @@ export default function HomeScreen({ navigation }: any) {
             loadLeaderboard();
         });
         return unsubscribe;
-    }, [navigation]);
+    }, [loadLeaderboard, loadStats, navigation]);
 
     const rankInfo = getRankInfo(score);
     const mathSymbols = ['∑', 'π', '∫', '√', 'Δ', '∞'];
