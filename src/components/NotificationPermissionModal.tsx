@@ -6,15 +6,12 @@ import {
     Modal,
     TouchableOpacity,
     Animated,
-    Dimensions,
-    Platform,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../context/ThemeContext';
 import { useTranslation } from 'react-i18next';
+import { useAnimationCleanup } from '../utils/safeAnimation';
 import LinearGradient from 'react-native-linear-gradient';
-
-const { width } = Dimensions.get('window');
 
 interface Props {
     isVisible: boolean;
@@ -27,6 +24,8 @@ export default function NotificationPermissionModal({ isVisible, onAccept, onDec
     const { t } = useTranslation();
     const scaleAnim = useRef(new Animated.Value(0.9)).current;
     const opacityAnim = useRef(new Animated.Value(0)).current;
+
+    useAnimationCleanup(scaleAnim, opacityAnim);
 
     useEffect(() => {
         if (isVisible) {

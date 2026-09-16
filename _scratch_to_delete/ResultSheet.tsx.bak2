@@ -1,0 +1,383 @@
+// ResultSheet — modern bottom-sheet shown after every answered question
+// -----------------------------------------------------------------------
+// Replaces the old flow where a correct answer auto-advanced after 1.5s
+// (often yanking the explanation off-screen before anyone could read it,
+// and sometimes slamming straight into a sign-in or ad interstitial). Now
+// the player is always in control: the sheet slides up, shows the
+// explanation clearly, and only moves on when they tap Continue. That
+// single "Continue" tap is also the natural, expected moment to run ad /
+// sign-in logic — never mid-celebration.
+
+import React, { useEffect, useRef } from 'react';
+import {
+    View,
+    Text,
+    StyleSheet,
+    Modal,
+    TouchableOpacity,
+    Animated,
+    Easing,
+    Dimensions,
+    BackHandler,
+    Platform,
+} from 'react-native';
+import Icon from 'react-native-vector-icons/MaterialIcons';
+import LinearGradient from 'react-native-linear-gradient';
+import { ThemeColors } from '../theme/colors';
+
+const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
+
+export type ResultKind = 'correct' | 'reveal';
+
+interface Props {
+    visible: boolean;
+    kind: ResultKind;
+    colors: ThemeColors;
+    title: string;
+    category: string;
+    difficultyLabel: string;
+    difficultyColor: string;
+    solutionText: string;
+    explanationText: string;
+    pointsEarned?: number;
+    streak?: number;
+    continueLabel: string;
+    onContinue: () => void;
+}
+
+// Small dependency-free confetti burst built from Animated primitives.
+function ConfettiBurst({ active, colors }: { active: boolean; colors: ThemeColors }) {
+    const particles = useRef(
+        Array.from({ length: 12 }).map(() => ({
+            progress: new Animated.Value(0),
+            angle: Math.random() * Math.PI * 2,
+            distance: 60 + Math.random() * 50,
+            color: [colors.primary, colors.secondary, colors.accent, '#FFD700'][
+                Math.floor(Math.random() * 4)
+            ],
+        })),
+    ).current;
+
+    useEffect(() => {
+        if (!active) return;
+        particles.forEach(p => p.progress.setValue(0));
+        Animated.stagger(
+            15,
+            particles.map(p =>
+                Animated.timing(p.progress, {
+                    toValue: 1,
+                    duration: 700,
+                    easing: Easing.out(Easing.cubic),
+                    useNativeDriver: true,
+                }),
+            ),
+        ).start();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [active]);
+
+    if (!active) return null;
+
+    return (
+        <View pointerEvents="none" style={styles.confettiLayer}>
+            {particles.map((p, i) => {
+                const translateX = p.progress.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0, Math.cos(p.angle) * p.distance],
+                });
+                const translateY = p.progress.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0, Math.sin(p.angle) * p.distance],
+                });
+                const opacity = p.progress.interpolate({
+                    inputRange: [0, 0.7, 1],
+                    outputRange: [1, 1, 0],
+                });
+                const scale = p.progress.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0.6, 1],
+                });
+                return (
+                    <Animated.View
+                        key={i}
+                        style={[
+                            styles.confettiDot,
+                            {
+                                backgroundColor: p.color,
+                                opacity,
+                                transform: [{ translateX }, { translateY }, { scale }],
+                            },
+                        ]}
+                    />
+                );
+            })}
+        </View>
+    );
+}
+
+export default function ResultSheet({
+    visible,
+    kind,
+    colors,
+    title,
+    category,
+    difficultyLabel,
+    difficultyColor,
+    solutionText,
+    explanationText,
+    pointsEarned,
+    streak,
+    continueLabel,
+    onContinue,
+}: Props) {
+    const slideAnim = useRef(new Animated.Value(SCREEN_H)).current;
+    const backdropAnim = useRef(new Animated.Value(0)).current;
+
+    useEffect(() => {
+        if (visible) {
+            slideAnim.setValue(SCREEN_H);
+            backdropAnim.setValue(0);
+            Animated.parallel([
+                Animated.timing(backdropAnim, {
+                    toValue: 1,
+                    duration: 220,
+                    useNativeDriver: true,
+                }),
+                Animated.spring(slideAnim, {
+                    toValue: 0,
+                    tension: 65,
+                    friction: 11,
+                    useNativeDriver: true,
+                }),
+            ]).start();
+        }
+    }, [visible, slideAnim, backdropAnim]);
+
+    // Android hardware back button should behave like "Continue", never
+    // leave the player stuck on a sheet with no forward path.
+    useEffect(() => {
+        if (!visible || Platform.OS !== 'android') return;
+        const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+            onContinue();
+            return true;
+        });
+        return () => sub.remove();
+    }, [visible, onContinue]);
+
+    const isCorrect = kind === 'correct';
+
+    return (
+        <Modal visible={visible} transparent animationType="none" onRequestClose={onContinue}>
+            <Animated.View style={[styles.backdrop, { opacity: backdropAnim }]} />
+            <View style={styles.wrapper} pointerEvents="box-none">
+                <Animated.View
+                    style={[
+                        styles.sheet,
+                        {
+                            backgroundColor: colors.surface,
+                            borderColor: colors.border,
+                            transform: [{ translateY: slideAnim }],
+                        },
+                    ]}
+                >
+                    <View style={styles.handle} />
+
+                    <View style={styles.headerRow}>
+                        <View
+                            style={[
+                                styles.iconBadge,
+                                {
+                                    backgroundColor: isCorrect ? colors.correctBg : colors.secondaryGlow,
+                                },
+                            ]}
+                        >
+                            <ConfettiBurst active={visible && isCorrect} colors={colors} />
+                            <Icon
+                                name={isCorrect ? 'celebration' : 'lightbulb'}
+                                size={32}
+                                color={isCorrect ? colors.correct : colors.secondary}
+                            />
+                        </View>
+                        <View style={styles.headerTextCol}>
+                            <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
+                            <View style={styles.badgeRow}>
+                                <View style={[styles.chip, { backgroundColor: colors.primaryGlow }]}>
+                                    <Text style={[styles.chipText, { color: colors.primary }]}>{category}</Text>
+                                </View>
+                                <View style={[styles.chip, { backgroundColor: `${difficultyColor}20` }]}>
+                                    <Text style={[styles.chipText, { color: difficultyColor }]}>{difficultyLabel}</Text>
+                                </View>
+                            </View>
+                        </View>
+                        {isCorrect && !!pointsEarned && (
+                            <View style={[styles.pointsPill, { backgroundColor: colors.correctBg }]}>
+                                <Text style={[styles.pointsText, { color: colors.correct }]}>+{pointsEarned}</Text>
+                                {!!streak && streak > 1 && (
+                                    <Text style={styles.streakText}>🔥{streak}</Text>
+                                )}
+                            </View>
+                        )}
+                    </View>
+
+                    <View
+                        style={[
+                            styles.explanationCard,
+                            { backgroundColor: colors.surfaceElevated, borderColor: colors.border },
+                        ]}
+                    >
+                        <View style={styles.explanationHeader}>
+                            <Icon name="verified" size={16} color={colors.secondary} />
+                            <Text style={[styles.explanationLabel, { color: colors.secondary }]}>
+                                ANSWER: {solutionText}
+                            </Text>
+                        </View>
+                        <Text style={[styles.explanationText, { color: colors.textSecondary }]}>
+                            {explanationText}
+                        </Text>
+                    </View>
+
+                    <TouchableOpacity activeOpacity={0.85} onPress={onContinue} style={styles.continueWrapper}>
+                        <LinearGradient
+                            colors={[colors.primary, '#6C63FF']}
+                            start={{ x: 0, y: 0 }}
+                            end={{ x: 1, y: 0 }}
+                            style={styles.continueButton}
+                        >
+                            <Text style={styles.continueText}>{continueLabel}</Text>
+                            <Icon name="arrow-forward" size={20} color="#FFFFFF" />
+                        </LinearGradient>
+                    </TouchableOpacity>
+                </Animated.View>
+            </View>
+        </Modal>
+    );
+}
+
+const styles = StyleSheet.create({
+    backdrop: {
+        ...StyleSheet.absoluteFillObject,
+        backgroundColor: 'rgba(0,0,0,0.55)',
+    },
+    wrapper: {
+        flex: 1,
+        justifyContent: 'flex-end',
+    },
+    sheet: {
+        width: SCREEN_W,
+        borderTopLeftRadius: 28,
+        borderTopRightRadius: 28,
+        borderWidth: 1,
+        borderBottomWidth: 0,
+        paddingHorizontal: 22,
+        paddingTop: 12,
+        paddingBottom: Platform.OS === 'ios' ? 36 : 24,
+    },
+    handle: {
+        alignSelf: 'center',
+        width: 40,
+        height: 4,
+        borderRadius: 2,
+        backgroundColor: 'rgba(255,255,255,0.2)',
+        marginBottom: 16,
+    },
+    headerRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 14,
+        marginBottom: 18,
+    },
+    iconBadge: {
+        width: 56,
+        height: 56,
+        borderRadius: 28,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    confettiLayer: {
+        position: 'absolute',
+        top: '50%',
+        left: '50%',
+        width: 1,
+        height: 1,
+    },
+    confettiDot: {
+        position: 'absolute',
+        width: 7,
+        height: 7,
+        borderRadius: 3.5,
+    },
+    headerTextCol: {
+        flex: 1,
+    },
+    title: {
+        fontSize: 19,
+        fontWeight: '800',
+        marginBottom: 6,
+    },
+    badgeRow: {
+        flexDirection: 'row',
+        gap: 6,
+    },
+    chip: {
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 10,
+    },
+    chipText: {
+        fontSize: 10,
+        fontWeight: '700',
+        textTransform: 'uppercase',
+        letterSpacing: 0.4,
+    },
+    pointsPill: {
+        alignItems: 'center',
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 14,
+        gap: 2,
+    },
+    pointsText: {
+        fontSize: 15,
+        fontWeight: '800',
+    },
+    streakText: {
+        fontSize: 11,
+        fontWeight: '700',
+    },
+    explanationCard: {
+        borderWidth: 1,
+        borderRadius: 18,
+        padding: 16,
+        marginBottom: 20,
+    },
+    explanationHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginBottom: 8,
+    },
+    explanationLabel: {
+        fontSize: 12,
+        fontWeight: '800',
+        letterSpacing: 0.5,
+    },
+    explanationText: {
+        fontSize: 14.5,
+        lineHeight: 21,
+    },
+    continueWrapper: {
+        borderRadius: 18,
+        overflow: 'hidden',
+    },
+    continueButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        height: 56,
+    },
+    continueText: {
+        color: '#FFFFFF',
+        fontSize: 16,
+        fontWeight: '800',
+    },
+});

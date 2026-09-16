@@ -8,7 +8,6 @@ import {
     TouchableOpacity,
     Animated,
     Easing,
-    Dimensions,
     ScrollView,
     Image,
 } from 'react-native';
@@ -22,9 +21,9 @@ import { APP_NAME } from '../utils/constants';
 import { getCompletedQuestions } from '../utils/storageHelper';
 import { getUserScore } from '../utils/storageHelper';
 import { getRankInfo } from '../utils/rankCalculator';
+import { useAnimationCleanup } from '../utils/safeAnimation';
 import { getLeaderboard, UserRanking } from '../services/firebaseService';
 
-const { width } = Dimensions.get('window');
 
 export default function HomeScreen({ navigation }: any) {
     const { t } = useTranslation();
@@ -46,6 +45,12 @@ export default function HomeScreen({ navigation }: any) {
             opacity: new Animated.Value(0.15),
         })),
     ).current;
+
+    const floatingValues: Animated.Value[] = [];
+    floatingAnims.forEach(a => {
+        floatingValues.push(a.translateY, a.opacity);
+    });
+    useAnimationCleanup(fadeAnim, slideAnim, buttonScale, boardFade, ...floatingValues);
 
     useEffect(() => {
         loadStats();

@@ -13,28 +13,54 @@ import { AuthProvider } from './src/context/AuthContext';
 import AppNavigator from './src/navigation/AppNavigator';
 import NotificationService from './src/services/NotificationService';
 import NotificationPermissionModal from './src/components/NotificationPermissionModal';
-import { loadAppOpenAd, showAppOpenAd } from './src/services/adService';
+import { initializeAds, loadAppOpenAd, showAppOpenAd } from './src/services/adService';
+import { acquireScreen, releaseScreen, runWhenScreenFree } from './src/utils/screenPresentation';
 
 function AppContent() {
-  const { colors, isDark } = useTheme();
+  const { isDark } = useTheme();
   const [isModalVisible, setIsModalVisible] = React.useState(false);
   const appState = useRef(AppState.currentState);
 
   React.useEffect(() => {
-    // Bind modal control to service
     NotificationService.bindModalControl(setIsModalVisible);
 
-    // Initialize notification service
-    NotificationService.initialize();
+    // Startup is the most crash-prone moment in the app's life: the ATT prompt,
+    // the notification prompt and an App Open ad can all try to take the screen
+    // in the same second. Run them in a deliberate order, one at a time.
+    (async () => {
+      // 1. Tracking permission + Mobile Ads SDK (required before any ad loads).
+      await initializeAds();
 
-    // Pre-load App Open ad
-    loadAppOpenAd().catch(() => { });
+      // 2. Warm an App Open ad for LATER foregrounds — never for this one.
+      loadAppOpenAd().catch(() => { });
+
+      // 3. Only now ask about notifications, with the screen to itself.
+      await NotificationService.initialize();
+    })();
   }, []);
 
-  // App Open Ad — show when user returns from background
+  // The permission modal is a real view controller on iOS. Register it so ads
+  // and alerts wait for it instead of crashing into it.
+  useEffect(() => {
+    if (isModalVisible) {
+      acquireScreen('notification-modal');
+    } else {
+      releaseScreen('notification-modal');
+    }
+  }, [isModalVisible]);
+
+  // App Open Ad — only when the user genuinely returns from the background.
+  //
+  // The old check also matched 'inactive', which is the state the app enters for
+  // every system dialog: the ATT prompt, the notification prompt, the Google and
+  // Apple sign-in sheets, even our own interstitials. Each of those dismissing
+  // fired an App Open ad straight into whatever was still on screen.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
-      if (appState.current.match(/inactive|background/) && nextState === 'active') {
+      const returningFromBackground =
+        appState.current === 'background' && nextState === 'active';
+
+      if (returningFromBackground) {
         showAppOpenAd().catch(() => { });
       }
       appState.current = nextState;
@@ -45,7 +71,10 @@ function AppContent() {
 
   const handleAccept = () => {
     setIsModalVisible(false);
-    NotificationService.requestNativePermissions();
+    // Let our modal finish dismissing before the system prompt presents on top.
+    runWhenScreenFree(() => {
+      NotificationService.requestNativePermissions();
+    }, 3000);
   };
 
   const handleDecline = () => {

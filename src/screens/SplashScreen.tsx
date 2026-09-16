@@ -1,13 +1,13 @@
 // SplashScreen — Animated MathIQ branding intro
 
 import React, { useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Animated, Easing, Dimensions } from 'react-native';
+import { View, StyleSheet, Animated, Easing } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { useAnimationCleanup } from '../utils/safeAnimation';
 import LinearGradient from 'react-native-linear-gradient';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import { APP_NAME, APP_TAGLINE, SPLASH_DURATION } from '../utils/constants';
+import { APP_TAGLINE, SPLASH_DURATION } from '../utils/constants';
 
-const { width, height } = Dimensions.get('window');
 
 export default function SplashScreen({ navigation }: any) {
     const { t } = useTranslation();
@@ -25,6 +25,21 @@ export default function SplashScreen({ navigation }: any) {
             translateY: new Animated.Value(0),
         })),
     ).current;
+
+    const particleValues: Animated.Value[] = [];
+    particleAnims.forEach(p => {
+        particleValues.push(p.opacity, p.translateX, p.translateY);
+    });
+    useAnimationCleanup(
+        logoScale,
+        logoOpacity,
+        titleOpacity,
+        titleTranslate,
+        taglineOpacity,
+        glowAnim,
+        ringRotation,
+        ...particleValues,
+    );
 
     useEffect(() => {
         // Logo entrance
@@ -139,11 +154,18 @@ export default function SplashScreen({ navigation }: any) {
     const mathSymbols = ['∑', 'π', '∫', '√', 'Δ', '∞', 'φ', 'λ'];
 
     return (
-        <LinearGradient
-            colors={['#0A0E1A', '#121830', '#1A1040']}
-            style={styles.container}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}>
+        <View style={styles.root}>
+            {/* Childless background layer — see GradientBackground.tsx for why
+                LinearGradient must never host children under the New
+                Architecture. */}
+            <LinearGradient
+                colors={['#0A0E1A', '#121830', '#1A1040']}
+                style={StyleSheet.absoluteFill}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                pointerEvents="none"
+            />
+            <View style={styles.container}>
             {/* Floating math symbol particles */}
             {particleAnims.map((p, i) => (
                 <Animated.Text
@@ -219,11 +241,15 @@ export default function SplashScreen({ navigation }: any) {
                     ]}
                 />
             </View>
-        </LinearGradient>
+            </View>
+        </View>
     );
 }
 
 const styles = StyleSheet.create({
+    root: {
+        flex: 1,
+    },
     container: {
         flex: 1,
         justifyContent: 'center',

@@ -7,21 +7,21 @@ import {
     View,
     Text,
     StyleSheet,
-    FlatList,
     Dimensions,
     TouchableOpacity,
     Alert,
-    Modal,
     Animated,
     Easing,
     Platform,
     Linking,
+    Vibration,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import GradientBackground from '../components/GradientBackground';
-import LoadingOverlay from '../components/LoadingOverlay';
 import ProfileAvatar from '../components/ProfileAvatar';
 import OptionButton from '../components/OptionButton';
+import AppleSignInButton from '../components/AppleSignInButton';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import { useSound } from '../context/SoundContext';
@@ -29,8 +29,6 @@ import { useTranslation } from 'react-i18next';
 import {
     FREE_QUESTION_LIMIT,
     MAX_TRIALS_PER_QUESTION,
-    LOADING_DELAY,
-    CORRECT_ANSWER_DELAY,
     CORRECT_ANSWER_POINTS,
     WRONG_ANSWER_PENALTY,
     STREAK_BONUS_MULTIPLIER,
@@ -45,10 +43,27 @@ import {
     setUserStreak,
 } from '../utils/storageHelper';
 import { saveUserScore } from '../services/firebaseService';
-import { showRewardAd, loadRewardAd, loadInterstitialAd, showInterstitialAd } from '../services/adService';
+import {
+    showRewardAd,
+    loadRewardAd,
+    loadInterstitialAd,
+    showInterstitialAd,
+    canShowInterstitial,
+    markInterstitialShown,
+} from '../services/adService';
+import {
+    acquireScreen,
+    releaseScreen,
+    waitForFreeScreen,
+    runWhenScreenFree,
+} from '../utils/screenPresentation';
+import { getPlayOrder } from '../utils/questionOrder';
+import { generateEndlessBatch } from '../utils/questionGenerator';
 import questionsData from '../data/questions.json';
 
-const { width, height } = Dimensions.get('window');
+const ENDLESS_UNLOCK_KEY = '@mathai_endless_unlocked';
+
+const { width } = Dimensions.get('window');
 
 // Lazy-load localized questions & build O(1) lookup map
 let _localizedMap: Map<string, any> | null = null;
@@ -107,11 +122,12 @@ const RATE_APP_MILESTONES = [10, 25, 50];
 export default function QuestionScreen({ navigation }: any) {
     const { t, i18n } = useTranslation();
     const { colors } = useTheme();
-    const { user, isSignedIn, signInWithGoogle } = useAuth();
-    const { playCorrectSound, playWrongSound, playLevelUpSound } = useSound();
-    const flatListRef = useRef<FlatList>(null);
+    const { user, isSignedIn, signInWithGoogle, signInWithApple } = useAuth();
+    const { playCorrectSound, playWrongSound, playLevelUpSound, soundEnabled } = useSound();
     const isMountedRef = useRef(true);
     const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+    const questionsRef = useRef<Question[]>([]);
+    const endlessModeRef = useRef(false);
 
     const [questions, setQuestions] = useState<Question[]>([]);
     const [currentIndex, setCurrentIndex] = useState(0);
@@ -120,8 +136,10 @@ export default function QuestionScreen({ navigation }: any) {
     const [showHint, setShowHint] = useState<{ [key: string]: boolean }>({});
     const [showSolution, setShowSolution] = useState<{ [key: string]: boolean }>({});
     const [answered, setAnswered] = useState<{ [key: string]: boolean }>({});
-    const [isLoading, setIsLoading] = useState(false);
     const [showSignInModal, setShowSignInModal] = useState(false);
+    // Per-question celebration copy for the inline result panel. No overlay,
+    // no backdrop, no separate view tree — just part of the card.
+    const [resultInfo, setResultInfo] = useState<{ [key: string]: { title: string; points: number } }>({});
     const [score, setScore] = useState(0);
     const [streak, setStreak] = useState(0);
     const [levelNumber, setLevelNumber] = useState(1);
@@ -156,24 +174,50 @@ export default function QuestionScreen({ navigation }: any) {
         }).start();
 
         // Pulsing level glow
-        Animated.loop(
+        const levelGlowLoop = Animated.loop(
             Animated.sequence([
                 Animated.timing(levelGlow, { toValue: 1, duration: 1500, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
                 Animated.timing(levelGlow, { toValue: 0.4, duration: 1500, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
             ]),
-        ).start();
+        );
+        levelGlowLoop.start();
 
         // Pulsing dot
-        Animated.loop(
+        const dotLoop = Animated.loop(
             Animated.sequence([
                 Animated.timing(dotScale, { toValue: 1.4, duration: 800, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
                 Animated.timing(dotScale, { toValue: 1, duration: 800, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
             ]),
-        ).start();
+        );
+        dotLoop.start();
+
         return () => {
             isMountedRef.current = false;
             for (const tId of timeoutsRef.current) clearTimeout(tId);
             timeoutsRef.current = [];
+
+            // These two loops never end on their own. Leaving them driving views
+            // that Fabric is about to recycle is a hard, uncatchable crash, so
+            // stop them — and every other value on this screen — explicitly.
+            levelGlowLoop.stop();
+            dotLoop.stop();
+            [
+                headerOpacity,
+                scoreScale,
+                streakBounce,
+                cardEntrance,
+                levelGlow,
+                dotScale,
+                feedbackOpacity,
+                feedbackScale,
+                feedbackSlide,
+            ].forEach(value => {
+                try {
+                    value.stopAnimation();
+                } catch {
+                    // Never throw while tearing down.
+                }
+            });
         };
     }, []);
 
@@ -191,23 +235,30 @@ export default function QuestionScreen({ navigation }: any) {
         animateCardEntrance();
     }, [currentIndex]);
 
+    useEffect(() => {
+        questionsRef.current = questions;
+    }, [questions]);
+
     const initQuestions = async () => {
         const completed = await getCompletedQuestions();
-        const allQuestions = (questionsData as Question[]).filter(
-            q => !completed.includes(q.id),
-        );
+        const bank = questionsData as Question[];
+        // Variety fix: play the bank in a shuffled, category-interleaved
+        // order instead of file order (which was 100 Number Series in a
+        // row, then 100 Pattern Recognition, etc — the real reason the app
+        // felt like "the same logic every question").
+        const ordered = await getPlayOrder(bank);
+        const remaining = ordered.filter(q => !completed.includes(q.id));
         if (!isMountedRef.current) return;
 
-        if (allQuestions.length === 0) {
-            setQuestions([]);
-            // Avoid FlatList initialScrollIndex crash when no items exist
-            Alert.alert(t('quiz.congrats'), t('quiz.completed_all'), [
-                { text: t('common.back'), onPress: () => navigation.goBack() },
-            ]);
-            return;
+        if (remaining.length === 0) {
+            // The full curated bank is already finished — start straight in
+            // Endless Mode instead of dead-ending the session.
+            endlessModeRef.current = true;
+            setQuestions(generateEndlessBatch(0, 50) as unknown as Question[]);
+        } else {
+            endlessModeRef.current = false;
+            setQuestions(remaining);
         }
-
-        setQuestions(allQuestions);
 
         const s = await getUserScore();
         if (!isMountedRef.current) return;
@@ -265,25 +316,71 @@ export default function QuestionScreen({ navigation }: any) {
     // ─── Rate App ───────────────────────────────────────────────
 
     const maybeShowRateApp = (totalAnswered: number) => {
-        if (RATE_APP_MILESTONES.includes(totalAnswered)) {
-            setTimeout(() => {
+        if (!RATE_APP_MILESTONES.includes(totalAnswered)) return;
+
+        // The celebration sheet is on screen the moment this fires. Queue the
+        // prompt so it only appears once the player has dismissed it — an Alert
+        // presented over a Modal is an instant crash on iOS.
+        const storeUrl =
+            Platform.OS === 'ios'
+                // TODO: swap in the real numeric App Store ID once the app is live.
+                ? 'https://apps.apple.com/app/id0000000000'
+                : 'https://play.google.com/store/apps/details?id=com.devuniverse';
+
+        setTimeout(() => {
+            runWhenScreenFree(() => {
+                acquireScreen('rate-alert');
                 Alert.alert(
                     '⭐ Enjoying MathIQ?',
-                    `You've solved ${totalAnswered} questions! Would you like to rate us on the Play Store?`,
+                    `You've solved ${totalAnswered} questions! Would you like to rate us?`,
                     [
-                        { text: 'Later', style: 'cancel' },
+                        {
+                            text: 'Later',
+                            style: 'cancel',
+                            onPress: () => releaseScreen('rate-alert'),
+                        },
                         {
                             text: 'Rate Now ⭐',
                             onPress: () => {
-                                // Replace with your actual package name
-                                Linking.openURL('https://play.google.com/store/apps/details?id=com.devuniverse').catch(() => { });
+                                releaseScreen('rate-alert');
+                                Linking.openURL(storeUrl).catch(() => { });
                             },
                         },
                     ],
+                    { onDismiss: () => releaseScreen('rate-alert') },
                 );
-            }, 2000);
-        }
+            }, 30000);
+        }, 2000);
     };
+
+    // Modals are real view controllers on iOS. Registering them here is what
+    // lets ads, alerts and other modals wait their turn instead of colliding.
+    useEffect(() => {
+        if (showSignInModal) {
+            acquireScreen('signin-modal');
+        } else {
+            releaseScreen('signin-modal');
+        }
+    }, [showSignInModal]);
+
+    const getDisplayFields = useCallback(
+        (q: Question) => {
+            const currentLang = i18n.language;
+            let localizedData: any = null;
+            if (currentLang !== 'en') {
+                const map = getLocalizedMap();
+                localizedData = map.get(q.id)?.[currentLang] || null;
+            }
+            return {
+                question: localizedData?.question || q.question,
+                options: localizedData?.options || q.options,
+                hint: localizedData?.hint || q.hint,
+                solution: localizedData?.solution || q.solution,
+                explanation: localizedData?.explanation || q.explanation,
+            };
+        },
+        [i18n.language],
+    );
 
     const handleOptionPress = useCallback(
         (questionId: string, optionIndex: number, correctIndex: number) => {
@@ -304,6 +401,9 @@ export default function QuestionScreen({ navigation }: any) {
 
             if (isCorrect) {
                 playCorrectSound();
+                if (soundEnabled) {
+                    Vibration.vibrate(12);
+                }
                 setAnswered(prev => ({ ...prev, [questionId]: true }));
 
                 const streakBonus = streak > 0 ? streak * STREAK_BONUS_MULTIPLIER : 0;
@@ -321,10 +421,6 @@ export default function QuestionScreen({ navigation }: any) {
                 animateScore();
                 animateStreak();
 
-                // 🎉 Celebration feedback
-                const msg = CELEBRATIONS[Math.floor(Math.random() * CELEBRATIONS.length)];
-                showFeedback('correct', msg, earnedPoints);
-
                 // Rate app prompt at milestones
                 maybeShowRateApp(newAnswered);
 
@@ -341,9 +437,16 @@ export default function QuestionScreen({ navigation }: any) {
                     ).catch(() => { });
                 }
 
-                setTimeout(() => {
-                    moveToNextQuestion();
-                }, CORRECT_ANSWER_DELAY);
+                // Let the option's own green "correct" flash play for a beat,
+                // then bring up the explanation sheet. The player stays in
+                // control of when they move on — no more auto-advancing them
+                // away from the explanation before they've read it, and no
+                // more ads/sign-in prompts ambushing them mid-celebration.
+                const msg = CELEBRATIONS[Math.floor(Math.random() * CELEBRATIONS.length)];
+                setResultInfo(prev => ({
+                    ...prev,
+                    [questionId]: { title: msg, points: earnedPoints },
+                }));
             } else {
                 playWrongSound();
                 setStreak(0);
@@ -370,65 +473,106 @@ export default function QuestionScreen({ navigation }: any) {
                 }
             }
         },
-        [answered, trials, optionStates, score, streak, levelNumber, isSignedIn, user, playCorrectSound, playWrongSound, questionsAnswered],
+        [answered, trials, optionStates, score, streak, levelNumber, isSignedIn, user, playCorrectSound, playWrongSound, questionsAnswered, soundEnabled, getDisplayFields],
     );
 
     const moveToNextQuestion = async () => {
         const nextIndex = currentIndex + 1;
+        const currentTotal = questionsRef.current.length;
 
-        if (nextIndex >= questions.length || nextIndex >= 1000) {
-            Alert.alert(t('quiz.congrats'), t('quiz.completed_all'), [
-                { text: t('common.back'), onPress: () => navigation.goBack() },
-            ]);
-            return;
+        if (nextIndex >= currentTotal) {
+            // Ran off the end of the loaded set — either the curated bank
+            // just finished (unlock Endless Mode) or we're already in
+            // Endless Mode and need the next generated batch.
+            if (!endlessModeRef.current) {
+                endlessModeRef.current = true;
+                try {
+                    const alreadySeen = await AsyncStorage.getItem(ENDLESS_UNLOCK_KEY);
+                    if (!alreadySeen) {
+                        await AsyncStorage.setItem(ENDLESS_UNLOCK_KEY, '1');
+                        await runWhenScreenFree(() => {
+                            acquireScreen('endless-alert');
+                            Alert.alert(
+                                '🎉 Endless Mode unlocked!',
+                                "You've solved every curated puzzle! MathIQ will keep generating fresh challenges so you can keep the streak going.",
+                                [{ text: 'OK', onPress: () => releaseScreen('endless-alert') }],
+                                { onDismiss: () => releaseScreen('endless-alert') },
+                            );
+                        }, 4000);
+                    }
+                } catch {
+                    // non-fatal
+                }
+            }
+            const more = generateEndlessBatch(currentTotal, 50);
+            setQuestions(prev => [...prev, ...(more as unknown as Question[])]);
+        } else if (endlessModeRef.current && currentTotal - nextIndex < 10) {
+            // Stay topped up so Endless Mode never has a visible pause.
+            const more = generateEndlessBatch(currentTotal, 50);
+            setQuestions(prev => [...prev, ...(more as unknown as Question[])]);
         }
 
         const nextLevel = levelNumber + 1;
         setLevelNumber(nextLevel);
 
+        // The waits below only apply to the two paths that actually put
+        // something on screen (the sign-in gate and an interstitial). The
+        // ordinary "next question" never waits for anything.
+
         if (nextLevel > FREE_QUESTION_LIMIT && !isSignedIn) {
+            await waitForFreeScreen(2000);
             setShowSignInModal(true);
             return;
         }
 
-        // Show interstitial ad at natural break points
-        if (questionsAnswered > 0 && questionsAnswered % INTERSTITIAL_FREQUENCY === 0) {
+        // Show interstitial ad at natural break points — gated by a cooldown
+        // so a fast player never gets back-to-back interstitials. If no ad is
+        // ready, or it can't present, the player just moves on and the cooldown
+        // isn't spent, so the next break point still gets a chance.
+        if (
+            questionsAnswered > 0 &&
+            questionsAnswered % INTERSTITIAL_FREQUENCY === 0 &&
+            canShowInterstitial()
+        ) {
             try {
-                await showInterstitialAd();
+                // If anything else owns the screen, showInterstitialAd()
+                // skips itself rather than colliding — either way the
+                // player moves straight on.
+                await waitForFreeScreen(2000);
+                const adWasShown = await showInterstitialAd();
+                if (adWasShown) {
+                    markInterstitialShown();
+                }
             } catch {
                 // Don't block on ad failure
             }
         }
 
-        setIsLoading(true);
+        // Advancing is now just "show a different question". No list to scroll,
+        // no cells to recycle, nothing to race against.
         setCurrentIndex(nextIndex);
-
-        const scrollTimeout = setTimeout(() => {
-            try {
-                flatListRef.current?.scrollToIndex({ index: nextIndex, animated: true });
-            } catch {
-                // If the list is temporarily unable to scroll (rare timing/layout cases),
-                // we fail gracefully instead of crashing the app.
-            }
-        }, 100);
-        timeoutsRef.current.push(scrollTimeout);
-
-        const loadingTimeout = setTimeout(() => {
-            if (!isMountedRef.current) return;
-            setIsLoading(false);
-            playLevelUpSound();
-        }, LOADING_DELAY);
-        timeoutsRef.current.push(loadingTimeout);
+        playLevelUpSound();
     };
+
+    // Held in a ref so each question row can call the current version without
+    // listing it as a dependency (which would rebuild every row on each render).
+    const moveToNextRef = useRef(moveToNextQuestion);
+    useEffect(() => {
+        moveToNextRef.current = moveToNextQuestion;
+    });
+
+    const revealSolutionSheet = useCallback((questionId: string) => {
+        setShowSolution(prev => ({ ...prev, [questionId]: true }));
+    }, []);
 
     const handleWatchAd = async (questionId: string) => {
         try {
             const rewarded = await showRewardAd();
             if (rewarded) {
-                setShowSolution(prev => ({ ...prev, [questionId]: true }));
+                revealSolutionSheet(questionId);
             }
         } catch {
-            setShowSolution(prev => ({ ...prev, [questionId]: true }));
+            revealSolutionSheet(questionId);
         }
     };
 
@@ -436,9 +580,27 @@ export default function QuestionScreen({ navigation }: any) {
         try {
             await signInWithGoogle();
             setShowSignInModal(false);
+            // Let the modal finish dismissing before anything else presents.
+            await waitForFreeScreen(2000);
             moveToNextQuestion();
-        } catch (error) {
-            Alert.alert(t('common.signin_failed'), t('common.try_again'));
+        } catch {
+            // Give the Google sheet time to dismiss before we present an alert.
+            setTimeout(() => {
+                Alert.alert(t('common.signin_failed'), t('common.try_again'));
+            }, 500);
+        }
+    };
+
+    const handleSignInApple = async () => {
+        try {
+            await signInWithApple();
+            setShowSignInModal(false);
+            await waitForFreeScreen(2000);
+            moveToNextQuestion();
+        } catch {
+            setTimeout(() => {
+                Alert.alert(t('common.signin_failed'), t('common.try_again'));
+            }, 500);
         }
     };
 
@@ -455,7 +617,7 @@ export default function QuestionScreen({ navigation }: any) {
 
     // Progress dots (show up to 7 dots around current question)
     const progressDots = useMemo(() => {
-        const total = Math.min(questions.length, 1000);
+        const total = questions.length;
         const maxVisible = 7;
         let start = Math.max(0, currentIndex - Math.floor(maxVisible / 2));
         let end = Math.min(total, start + maxVisible);
@@ -488,6 +650,9 @@ export default function QuestionScreen({ navigation }: any) {
         const displayHint = localizedData?.hint || item.hint;
         const displaySolution = localizedData?.solution || item.solution;
         const displayExplanation = localizedData?.explanation || item.explanation;
+        const answeredRight = questionOptionStates.includes('correct');
+        const showResult = answeredRight || solutionVisible;
+        const info = resultInfo[item.id];
 
         return (
             <View style={[styles.pageContainer, { width }]}>
@@ -555,6 +720,70 @@ export default function QuestionScreen({ navigation }: any) {
                         ))}
                     </View>
 
+                    {/* Inline result — part of the card, not an overlay. Nothing is
+                        presented over the app, so nothing can ever block it. */}
+                    {showResult && (
+                        <View
+                            style={[
+                                styles.resultPanel,
+                                {
+                                    backgroundColor: colors.surfaceElevated,
+                                    borderColor: answeredRight ? colors.correct : colors.secondary,
+                                },
+                            ]}
+                        >
+                            <View style={styles.resultTop}>
+                                <View
+                                    style={[
+                                        styles.resultIcon,
+                                        { backgroundColor: answeredRight ? colors.correctBg : colors.secondaryGlow },
+                                    ]}
+                                >
+                                    <Icon
+                                        name={answeredRight ? 'check-circle' : 'lightbulb'}
+                                        size={21}
+                                        color={answeredRight ? colors.correct : colors.secondary}
+                                    />
+                                </View>
+                                <Text style={[styles.resultTitle, { color: colors.text }]} numberOfLines={1}>
+                                    {answeredRight ? (info?.title || t('quiz.next')) : t('quiz.solution')}
+                                </Text>
+                                {answeredRight && !!info?.points && (
+                                    <View style={[styles.resultPoints, { backgroundColor: colors.correctBg }]}>
+                                        <Text style={[styles.resultPointsText, { color: colors.correct }]}>
+                                            +{info.points}
+                                        </Text>
+                                    </View>
+                                )}
+                            </View>
+
+                            <Text style={[styles.resultAnswerLabel, { color: colors.textMuted }]}>ANSWER</Text>
+                            <Text
+                                style={[
+                                    styles.resultAnswer,
+                                    { color: answeredRight ? colors.correct : colors.secondary },
+                                ]}
+                            >
+                                {displaySolution}
+                            </Text>
+
+                            {!!displayExplanation && (
+                                <Text style={[styles.resultExplanation, { color: colors.textSecondary }]}>
+                                    {displayExplanation}
+                                </Text>
+                            )}
+
+                            <TouchableOpacity
+                                activeOpacity={0.85}
+                                onPress={() => moveToNextRef.current()}
+                                style={[styles.resultNextBtn, { backgroundColor: colors.primary }]}
+                            >
+                                <Text style={styles.resultNextText}>{t('quiz.next')}</Text>
+                                <Icon name="arrow-forward" size={19} color="#FFFFFF" />
+                            </TouchableOpacity>
+                        </View>
+                    )}
+
                     {/* ❤️ Heart-based Lives Indicator */}
                     <View style={styles.livesRow}>
                         <View style={styles.heartsContainer}>
@@ -612,35 +841,23 @@ export default function QuestionScreen({ navigation }: any) {
                         </TouchableOpacity>
                     )}
 
-                    {/* Solution & Explanation */}
-                    {(solutionVisible || questionOptionStates.includes('correct')) && (
-                        <View style={[styles.solutionCard, {
-                            backgroundColor: colors.correctBg,
-                            borderColor: colors.correct,
-                        }]}>
-                            <View style={styles.solutionHeader}>
-                                <Icon name="verified" size={20} color={colors.correct} />
-                                <Text style={[styles.solutionTitle, { color: colors.correct }]}>{t('quiz.solution')}</Text>
-                            </View>
-                            <Text style={[styles.solutionText, { color: colors.text }]}>{t('quiz.answer')}: {displaySolution}</Text>
-                            <Text style={[styles.explanationText, { color: colors.textSecondary }]}>{displayExplanation}</Text>
-
-                            {triedMaxAndFailed && solutionVisible && (
-                                <TouchableOpacity
-                                    onPress={moveToNextQuestion}
-                                    style={[styles.nextButton, { backgroundColor: colors.primary }]}>
-                                    <Text style={styles.nextButtonText}>{t('quiz.next')}</Text>
-                                    <Icon name="arrow-forward" size={18} color="#FFFFFF" />
-                                </TouchableOpacity>
-                            )}
-                        </View>
+                    {/* Never let a player dead-end on a question they gave up on. */}
+                    {triedMaxAndFailed && !solutionVisible && (
+                        <TouchableOpacity onPress={() => moveToNextRef.current()} style={styles.skipLink}>
+                            <Text style={[styles.skipLinkText, { color: colors.textMuted }]}>
+                                {t('quiz.next')}
+                            </Text>
+                        </TouchableOpacity>
                     )}
 
                     <View style={{ height: 40 }} />
                 </Animated.ScrollView>
             </View>
         );
-    }, [trials, answered, optionStates, showHint, showSolution, currentIndex, levelNumber, colors, i18n.language, cardEntrance]);
+    }, [trials, answered, optionStates, showHint, showSolution, resultInfo, currentIndex, levelNumber, colors, i18n.language, cardEntrance, t]);
+
+    // The one question on screen right now.
+    const currentQuestion = questions[currentIndex];
 
     return (
         <GradientBackground>
@@ -714,35 +931,23 @@ export default function QuestionScreen({ navigation }: any) {
                     );
                 })}
                 <Text style={[styles.progressText, { color: colors.textMuted }]}>
-                    {currentIndex + 1}/{Math.min(questions.length, 1000)}
+                    {currentIndex + 1}/{questions.length}
                 </Text>
             </View>
 
-            {/* Horizontal FlatList — One question per page */}
-            {questions.length > 0 ? (
-                <FlatList
-                    ref={flatListRef}
-                    data={questions.slice(0, 1000)}
-                    renderItem={renderQuestionItem}
-                    keyExtractor={(item) => item.id}
-                    horizontal
-                    pagingEnabled
-                    scrollEnabled={false}
-                    showsHorizontalScrollIndicator={false}
-                    initialScrollIndex={0}
-                    onScrollToIndexFailed={() => {
-                        // Prevent fatal crash in production if an edge-case layout race occurs.
-                    }}
-                    getItemLayout={(_, index) => ({
-                        length: width,
-                        offset: width * index,
-                        index,
-                    })}
-                    style={styles.flatList}
-                    removeClippedSubviews={true}
-                    maxToRenderPerBatch={3}
-                    windowSize={5}
-                />
+            {/* One question at a time, rendered directly.
+                There is deliberately NO FlatList here. A virtualised list
+                recycles its cell views, and recycling a cell while the screen
+                is transitioning is what crashed the app on iOS. The list was
+                never earning its keep either — scrolling was disabled, so it
+                only ever moved programmatically. Rendering a single question
+                removes that machinery completely and is far lighter.
+                The keyed Fragment gives every question a clean subtree, so no
+                state or animation is ever carried over from the last one. */}
+            {currentQuestion ? (
+                <React.Fragment key={currentQuestion.id}>
+                    {renderQuestionItem({ item: currentQuestion, index: currentIndex })}
+                </React.Fragment>
             ) : (
                 <View style={styles.emptyState}>
                     <Text style={[styles.emptyTitle, { color: colors.text }]}>{t('quiz.completed_all')}</Text>
@@ -787,13 +992,14 @@ export default function QuestionScreen({ navigation }: any) {
                 </Animated.View>
             )}
 
-            {/* Smart Loading */}
-            <LoadingOverlay visible={isLoading} />
-
             {/* Sign-In Modal */}
-            <Modal visible={showSignInModal} transparent animationType="fade">
-                <View style={[styles.modalOverlay, { backgroundColor: colors.overlay }]}>
-                    <View style={[styles.modalContainer, { backgroundColor: colors.surface }]}>
+            {/* Rendered inline rather than in a <Modal>: on iOS a Modal is a real
+                view controller, with presentation rules and a separate view tree
+                for Fabric to tear down. An overlay avoids both and looks the
+                same on Android and iOS. */}
+            {showSignInModal && (
+                <View style={[styles.signInOverlay, { backgroundColor: colors.overlay }]}>
+                    <View style={[styles.modalContainer, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                         <View style={[styles.modalIconWrapper, { backgroundColor: colors.primaryGlow }]}>
                             <Icon name="lock-open" size={40} color={colors.primary} />
                         </View>
@@ -807,12 +1013,14 @@ export default function QuestionScreen({ navigation }: any) {
                             <Icon name="login" size={22} color="#FFFFFF" />
                             <Text style={styles.googleButtonText}>{t('common.signin')}</Text>
                         </TouchableOpacity>
+                        <AppleSignInButton style={{ marginTop: 10 }} onPress={handleSignInApple} />
                         <TouchableOpacity onPress={() => { setShowSignInModal(false); navigation.goBack(); }}>
                             <Text style={[styles.laterText, { color: colors.textMuted }]}>{t('common.maybe_later')}</Text>
                         </TouchableOpacity>
                     </View>
                 </View>
-            </Modal>
+            )}
+
         </GradientBackground>
     );
 }
@@ -922,10 +1130,6 @@ const styles = StyleSheet.create({
         marginLeft: 8,
     },
 
-    // ─── FlatList ───────────────────────
-    flatList: {
-        flex: 1,
-    },
     emptyState: {
         flex: 1,
         alignItems: 'center',
@@ -1190,15 +1394,93 @@ const styles = StyleSheet.create({
         marginTop: 2,
     },
 
-    // ─── Modal ──────────────────────────
-    modalOverlay: {
+    // ─── Inline result panel ────────────
+    resultPanel: {
+        borderWidth: 1.5,
+        borderRadius: 20,
+        padding: 16,
+        marginTop: 18,
+    },
+    resultTop: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+        marginBottom: 14,
+    },
+    resultIcon: {
+        width: 38,
+        height: 38,
+        borderRadius: 12,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    resultTitle: {
         flex: 1,
+        fontSize: 16,
+        fontWeight: '800',
+        letterSpacing: -0.3,
+    },
+    resultPoints: {
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 10,
+    },
+    resultPointsText: {
+        fontSize: 14,
+        fontWeight: '900',
+    },
+    resultAnswerLabel: {
+        fontSize: 9.5,
+        fontWeight: '800',
+        letterSpacing: 0.9,
+        marginBottom: 4,
+    },
+    resultAnswer: {
+        fontSize: 19,
+        fontWeight: '800',
+        marginBottom: 10,
+    },
+    resultExplanation: {
+        fontSize: 14,
+        lineHeight: 21,
+        marginBottom: 16,
+    },
+    resultNextBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        height: 52,
+        borderRadius: 16,
+    },
+    resultNextText: {
+        color: '#FFFFFF',
+        fontSize: 16,
+        fontWeight: '800',
+    },
+    skipLink: {
+        alignItems: 'center',
+        paddingVertical: 14,
+        marginTop: 2,
+    },
+    skipLinkText: {
+        fontSize: 13.5,
+        fontWeight: '700',
+        textDecorationLine: 'underline',
+    },
+
+    // ─── Modal ──────────────────────────
+    signInOverlay: {
+        ...StyleSheet.absoluteFillObject,
         justifyContent: 'center',
         alignItems: 'center',
         padding: 32,
+        zIndex: 900,
+        elevation: 900,
     },
     modalContainer: {
-        borderRadius: 24,
+        borderRadius: 28,
+        borderWidth: 1,
         padding: 32,
         alignItems: 'center',
         width: '100%',

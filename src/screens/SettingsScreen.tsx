@@ -27,12 +27,12 @@ import {
 import { getRankInfo } from '../utils/rankCalculator';
 import { getUserRank } from '../services/firebaseService';
 import { APP_NAME, APP_VERSION } from '../utils/constants';
-import NotificationService from '../services/NotificationService';
+import AppleSignInButton from '../components/AppleSignInButton';
 
 export default function SettingsScreen({ navigation }: any) {
     const { t, i18n } = useTranslation();
     const { colors, isDark, toggleTheme } = useTheme();
-    const { user, isSignedIn, signInWithGoogle, signOut, deleteAccount } = useAuth();
+    const { user, isSignedIn, signInWithGoogle, signInWithApple, signOut, deleteAccount } = useAuth();
     const { soundEnabled, toggleSound } = useSound();
     const [notificationsEnabled, setNotificationsEnabledState] = useState(true);
     const [score, setScore] = useState(0);
@@ -117,7 +117,7 @@ export default function SettingsScreen({ navigation }: any) {
                             await deleteAccount();
                             Alert.alert(t('common.delete_account'), "Your account has been successfully deleted.");
                             navigation.goBack();
-                        } catch (error: any) {
+                        } catch {
                             Alert.alert(
                                 t('common.error'),
                                 t('settings.delete_error')
@@ -196,6 +196,16 @@ export default function SettingsScreen({ navigation }: any) {
                                 <Icon name="login" size={18} color="#FFFFFF" />
                                 <Text style={styles.signInBtnText}>{t('common.signin')}</Text>
                             </TouchableOpacity>
+                            <AppleSignInButton
+                                style={{ marginTop: 10 }}
+                                onPress={async () => {
+                                    try {
+                                        await signInWithApple();
+                                    } catch {
+                                        Alert.alert(t('common.signin_failed'), t('common.try_again'));
+                                    }
+                                }}
+                            />
                         </>
                     )}
                 </View>

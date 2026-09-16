@@ -4,7 +4,7 @@
 //   - wrong.mp3
 //   - levelup.mp3
 
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react';
 import Sound from 'react-native-sound';
 import { getSoundEnabled, setSoundEnabled as saveSoundEnabled } from '../utils/storageHelper';
 
@@ -42,19 +42,33 @@ export function SoundProvider({ children }: { children: ReactNode }) {
         });
     }, []);
 
-    const playSound = useCallback((fileName: string) => {
-        if (!soundEnabled) return;
+    // Counts consecutive load failures. The sound files are not bundled on every
+    // platform, and the previous version leaked a native audio player on every
+    // failed load (it returned without calling release), which exhausts the
+    // system's player pool over a long session. Now we always release, and we
+    // stop asking once it is clear the assets are not there.
+    const loadFailures = useRef(0);
 
-        const sound = new Sound(fileName, Sound.MAIN_BUNDLE, (error) => {
+    const playSound = useCallback((fileName: string) => {
+        if (!soundEnabled || loadFailures.current >= 3) return;
+
+        const sound = new Sound(fileName, Sound.MAIN_BUNDLE, error => {
             if (error) {
-                console.log('Failed to load sound', error);
+                loadFailures.current += 1;
+                try {
+                    sound.release();
+                } catch {
+                    // Nothing to free.
+                }
                 return;
             }
-            sound.play((success) => {
-                if (!success) {
-                    console.log('Playback failed due to audio decoding errors');
+            loadFailures.current = 0;
+            sound.play(() => {
+                try {
+                    sound.release();
+                } catch {
+                    // Already gone.
                 }
-                sound.release(); // Free memory
             });
         });
     }, [soundEnabled]);

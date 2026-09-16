@@ -2,9 +2,10 @@
 // Fixed: overflow hidden on wrapper to prevent square border clipping on Android
 
 import React, { useRef, useEffect } from 'react';
-import { Pressable, Text, View, StyleSheet, Animated, Platform } from 'react-native';
+import { Pressable, Text, View, StyleSheet, Animated } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../context/ThemeContext';
+import { useAnimationCleanup } from '../utils/safeAnimation';
 
 interface Props {
     label: string;
@@ -27,6 +28,10 @@ export default function OptionButton({ label, index, onPress, disabled, state }:
     const shakeAnim = useRef(new Animated.Value(0)).current;
     const scaleAnim = useRef(new Animated.Value(1)).current;
     const pressScale = useRef(new Animated.Value(1)).current;
+
+    // These buttons live inside recycled FlatList cells. A native animation
+    // still running on a view Fabric is recycling aborts the whole app.
+    useAnimationCleanup(shakeAnim, scaleAnim, pressScale);
 
     useEffect(() => {
         if (state === 'wrong') {

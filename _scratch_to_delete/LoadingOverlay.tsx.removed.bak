@@ -5,6 +5,7 @@ import { View, Text, StyleSheet, Animated, Easing } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../context/ThemeContext';
 import { useTranslation } from 'react-i18next';
+import { useAnimationCleanup } from '../utils/safeAnimation';
 
 interface Props {
     visible: boolean;
@@ -19,6 +20,12 @@ function LoadingOverlay({ visible }: Props) {
     const dotAnim2 = useRef(new Animated.Value(0)).current;
     const dotAnim3 = useRef(new Animated.Value(0)).current;
     const fadeAnim = useRef(new Animated.Value(0)).current;
+
+    // This overlay is mounted and unmounted on every single question
+    // transition while three infinite loops are running. Stopping them before
+    // teardown is mandatory, not defensive.
+    useAnimationCleanup(spinAnim, pulseAnim, dotAnim1, dotAnim2, dotAnim3, fadeAnim);
+
     const [thinkingPhase, setThinkingPhase] = useState(0);
 
     const thinkingTexts = [
