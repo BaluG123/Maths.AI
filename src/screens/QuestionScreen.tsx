@@ -324,7 +324,7 @@ export default function QuestionScreen({ navigation }: any) {
         const storeUrl =
             Platform.OS === 'ios'
                 // TODO: swap in the real numeric App Store ID once the app is live.
-                ? 'https://apps.apple.com/app/id0000000000'
+                ? 'https://apps.apple.com/app/id6812436602'
                 : 'https://play.google.com/store/apps/details?id=com.devuniverse';
 
         setTimeout(() => {
