@@ -41,7 +41,11 @@ import {
     setUserScore,
     getUserStreak,
     setUserStreak,
+    getLeaderboardConsent,
+    setLeaderboardConsent,
+    LeaderboardConsent,
 } from '../utils/storageHelper';
+import LeaderboardConsentOverlay from '../components/LeaderboardConsentOverlay';
 import { saveUserScore } from '../services/firebaseService';
 import {
     showRewardAd,
@@ -144,6 +148,11 @@ export default function QuestionScreen({ navigation }: any) {
     const [streak, setStreak] = useState(0);
     const [levelNumber, setLevelNumber] = useState(1);
     const [questionsAnswered, setQuestionsAnswered] = useState(0);
+
+    // Global leaderboard opt-in (Guideline 5.1.2). Scores are only uploaded
+    // once the signed-in player has explicitly agreed.
+    const [showLeaderboardConsent, setShowLeaderboardConsent] = useState(false);
+    const leaderboardConsentRef = useRef<LeaderboardConsent>(null);
 
     // Feedback overlays
     const [feedbackType, setFeedbackType] = useState<'correct' | 'wrong' | null>(null);
@@ -316,16 +325,15 @@ export default function QuestionScreen({ navigation }: any) {
     // ─── Rate App ───────────────────────────────────────────────
 
     const maybeShowRateApp = (totalAnswered: number) => {
+        // iOS: Guideline 5.6.1 disallows custom "rate us" prompts. Rating on iOS
+        // is offered only from the user-initiated "Rate MathIQ" row in Settings.
+        if (Platform.OS === 'ios') return;
         if (!RATE_APP_MILESTONES.includes(totalAnswered)) return;
 
         // The celebration sheet is on screen the moment this fires. Queue the
         // prompt so it only appears once the player has dismissed it — an Alert
         // presented over a Modal is an instant crash on iOS.
-        const storeUrl =
-            Platform.OS === 'ios'
-                // TODO: swap in the real numeric App Store ID once the app is live.
-                ? 'https://apps.apple.com/app/id6812436602'
-                : 'https://play.google.com/store/apps/details?id=com.devuniverse';
+        const storeUrl = 'https://play.google.com/store/apps/details?id=com.devuniverse';
 
         setTimeout(() => {
             runWhenScreenFree(() => {
@@ -351,6 +359,58 @@ export default function QuestionScreen({ navigation }: any) {
                 );
             }, 30000);
         }, 2000);
+    };
+
+    // Load this account's leaderboard consent; ask once if they haven't decided.
+    useEffect(() => {
+        let cancelled = false;
+        leaderboardConsentRef.current = null;
+        if (!isSignedIn || !user) {
+            setShowLeaderboardConsent(false);
+            return;
+        }
+        getLeaderboardConsent(user.uid).then(consent => {
+            if (cancelled) return;
+            leaderboardConsentRef.current = consent;
+            if (consent === null) {
+                setShowLeaderboardConsent(true);
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [isSignedIn, user?.uid]);
+
+    useEffect(() => {
+        if (showLeaderboardConsent) {
+            acquireScreen('leaderboard-consent');
+        } else {
+            releaseScreen('leaderboard-consent');
+        }
+    }, [showLeaderboardConsent]);
+
+    const handleLeaderboardAccept = () => {
+        setShowLeaderboardConsent(false);
+        if (!user) return;
+        leaderboardConsentRef.current = 'granted';
+        setLeaderboardConsent(user.uid, 'granted');
+        // Upload what they already have now that they've agreed.
+        saveUserScore(
+            user.uid,
+            user.displayName || '',
+            user.photoURL || '',
+            score,
+            levelNumber,
+            levelNumber,
+            streak,
+        ).catch(() => { });
+    };
+
+    const handleLeaderboardDecline = () => {
+        setShowLeaderboardConsent(false);
+        if (!user) return;
+        leaderboardConsentRef.current = 'denied';
+        setLeaderboardConsent(user.uid, 'denied');
     };
 
     // Modals are real view controllers on iOS. Registering them here is what
@@ -424,12 +484,12 @@ export default function QuestionScreen({ navigation }: any) {
                 // Rate app prompt at milestones
                 maybeShowRateApp(newAnswered);
 
-                if (isSignedIn && user) {
+                // Only players who opted in to the public leaderboard are uploaded.
+                if (isSignedIn && user && leaderboardConsentRef.current === 'granted') {
                     saveUserScore(
                         user.uid,
                         user.displayName || '',
                         user.photoURL || '',
-                        user.email || '',
                         newScore,
                         levelNumber,
                         levelNumber,
@@ -1020,6 +1080,12 @@ export default function QuestionScreen({ navigation }: any) {
                     </View>
                 </View>
             )}
+
+            <LeaderboardConsentOverlay
+                visible={showLeaderboardConsent && !showSignInModal}
+                onAccept={handleLeaderboardAccept}
+                onDecline={handleLeaderboardDecline}
+            />
 
         </GradientBackground>
     );

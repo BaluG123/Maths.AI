@@ -12,6 +12,7 @@ import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { appleAuth } from '@invertase/react-native-apple-authentication';
 import NotificationService from '../services/NotificationService';
 import { deleteUserData } from '../services/firebaseService';
+import { clearLeaderboardConsent } from '../utils/storageHelper';
 
 // ─── Google Sign-In configuration ───────────────────────────────
 //
@@ -189,25 +190,80 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }, []);
 
     const deleteAccount = useCallback(async () => {
+        const currentUser = auth().currentUser;
+        if (!currentUser) return;
+
+        const providers = currentUser.providerData.map(p => p.providerId);
+        const isApple = providers.includes('apple.com');
+        const isGoogle = providers.includes('google.com');
+
+        // Re-authenticate so the final delete() can't fail with
+        // auth/requires-recent-login (a half-deleted account is a 5.1.1(v)
+        // rejection). For Sign in with Apple we also MUST revoke the Apple
+        // token — Apple requires this for account deletion.
+        const reauthenticate = async () => {
+            if (isApple && Platform.OS === 'ios') {
+                const res = await appleAuth.performRequest({
+                    requestedOperation: appleAuth.Operation.REFRESH,
+                });
+                if (!res.identityToken || !res.authorizationCode) {
+                    throw new Error('Apple re-authentication failed');
+                }
+                const cred = auth.AppleAuthProvider.credential(res.identityToken, res.nonce);
+                await currentUser.reauthenticateWithCredential(cred);
+                // Revoking needs the Apple private key (Key ID, Team ID, Services
+                // ID) configured under Firebase → Authentication → Apple. If it
+                // fails we still delete the account rather than leave it half
+                // deleted.
+                try {
+                    await auth().revokeToken(res.authorizationCode);
+                } catch (e) {
+                    console.warn('[Auth] Apple token revoke failed:', e);
+                }
+            } else if (isGoogle && configureGoogleSignin()) {
+                const response = await GoogleSignin.signIn();
+                const idToken = response?.data?.idToken;
+                if (!idToken) throw new Error('Google re-authentication failed');
+                await currentUser.reauthenticateWithCredential(
+                    auth.GoogleAuthProvider.credential(idToken),
+                );
+            }
+        };
+
         try {
-            const currentUser = auth().currentUser;
-            if (currentUser) {
-                // 1. Delete Firestore ranking data
-                await deleteUserData(currentUser.uid);
+            // Apple: always re-auth + revoke first. Google: only if Firebase asks.
+            if (isApple) {
+                await reauthenticate();
+            }
 
-                // 2. Delete the Firebase Auth account
+            // 1. Delete Firestore ranking data
+            await deleteUserData(currentUser.uid);
+            await clearLeaderboardConsent(currentUser.uid);
+
+            // 2. Delete the Firebase Auth account
+            try {
                 await currentUser.delete();
-
-                // 3. Significance of signing out from Google as well
-                await GoogleSignin.signOut();
+            } catch (error: any) {
+                if (error?.code !== 'auth/requires-recent-login' || isApple) throw error;
+                await reauthenticate();
+                await currentUser.delete();
             }
         } catch (error: any) {
-            console.error('Delete Account Error:', error);
-            if (error.code === 'auth/requires-recent-login') {
-                throw new Error('Please sign in again to delete your account.');
+            if (error?.code === appleAuth.Error.CANCELED) {
+                throw new Error('Account deletion was cancelled.');
             }
+            console.error('Delete Account Error:', error);
             throw error;
         }
+
+        // 3. Best-effort cleanup — the account is already gone, so a failure
+        //    here must not be reported to the user as a failed deletion.
+        try {
+            if (await GoogleSignin.getCurrentUser()) {
+                await GoogleSignin.signOut();
+            }
+        } catch { }
+        NotificationService.cancelDailyReminder().catch(() => { });
     }, []);
 
     const value = useMemo(() => ({

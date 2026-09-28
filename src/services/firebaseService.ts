@@ -6,7 +6,6 @@ export interface UserRanking {
     userId: string;
     displayName: string;
     photoURL: string;
-    email: string;
     score: number;
     questionsAnswered: number;
     correctAnswers: number;
@@ -17,13 +16,19 @@ export interface UserRanking {
 const RANKINGS_COLLECTION = 'rankings';
 
 /**
- * Save or update user score in Firestore
+ * Save or update user score in Firestore.
+ *
+ * Callers MUST only call this after the player has opted in to the global
+ * leaderboard (see getLeaderboardConsent) — App Review Guideline 5.1.2.
+ *
+ * The rankings collection is readable by every player, so it only holds what
+ * the leaderboard actually displays. Email is never uploaded, and any email
+ * left over from older builds is scrubbed on the next save.
  */
 export async function saveUserScore(
     userId: string,
     displayName: string,
     photoURL: string,
-    email: string,
     score: number,
     questionsAnswered: number,
     correctAnswers: number,
@@ -35,7 +40,7 @@ export async function saveUserScore(
                 userId,
                 displayName,
                 photoURL,
-                email,
+                email: firestore.FieldValue.delete(),
                 score,
                 questionsAnswered,
                 correctAnswers,

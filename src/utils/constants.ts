@@ -6,6 +6,14 @@ export const APP_NAME = 'MathIQ';
 export const APP_TAGLINE = 'Sharpen Your Mind. Test Your IQ.';
 export const APP_VERSION = '1.0.0';
 
+// Public URL of policies/privacy_policy.html. MUST be the same URL entered in
+// App Store Connect → App Information → Privacy Policy URL (Guideline 5.1.2).
+// TODO: confirm this is the exact live URL before archiving.
+export const PRIVACY_POLICY_URL = 'https://sites.google.com/view/mathiqprivacypolicy/home';
+
+// Numeric Apple ID from App Store Connect → App Information.
+export const IOS_APP_STORE_ID = '6812436602';
+
 // Free questions before sign-in required
 export const FREE_QUESTION_LIMIT = 5;
 
@@ -78,6 +86,8 @@ export const STORAGE_KEYS = {
     USER_SCORE: '@mathai_user_score',
     USER_STREAK: '@mathai_user_streak',
     CURRENT_LEVEL: '@mathai_current_level',
+    // Per-user opt-in for the public global leaderboard ('granted' | 'denied').
+    LEADERBOARD_CONSENT_PREFIX: '@mathai_leaderboard_consent_',
 };
 
 // Question categories

@@ -305,7 +305,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = DevUniverse/DevUniverse.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEVELOPMENT_TEAM = 88LNJYBA4Q;
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = DevUniverse/Info.plist;
@@ -338,7 +338,7 @@
 				CODE_SIGN_ENTITLEMENTS = DevUniverse/DevUniverse.entitlements;
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Distribution";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEVELOPMENT_TEAM = "";
 				"DEVELOPMENT_TEAM[sdk=iphoneos*]" = 88LNJYBA4Q;
 				INFOPLIST_FILE = DevUniverse/Info.plist;

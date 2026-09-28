@@ -11,6 +11,8 @@ import {
     Switch,
     Alert,
     Modal,
+    Linking,
+    Platform,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import GradientBackground from '../components/GradientBackground';
@@ -19,14 +21,20 @@ import { useAuth } from '../context/AuthContext';
 import { useSound } from '../context/SoundContext';
 import { useTranslation } from 'react-i18next';
 import { changeLanguage } from '../i18n';
-import { getUserScore, getCompletedQuestions } from '../utils/storageHelper';
+import {
+    getUserScore,
+    getCompletedQuestions,
+    getUserStreak,
+    getLeaderboardConsent,
+    setLeaderboardConsent,
+} from '../utils/storageHelper';
 import {
     getNotificationsEnabled,
     setNotificationsEnabled,
 } from '../utils/storageHelper';
 import { getRankInfo } from '../utils/rankCalculator';
-import { getUserRank } from '../services/firebaseService';
-import { APP_NAME, APP_VERSION } from '../utils/constants';
+import { getUserRank, saveUserScore, deleteUserData } from '../services/firebaseService';
+import { APP_NAME, APP_VERSION, PRIVACY_POLICY_URL, IOS_APP_STORE_ID } from '../utils/constants';
 import AppleSignInButton from '../components/AppleSignInButton';
 
 export default function SettingsScreen({ navigation }: any) {
@@ -39,6 +47,7 @@ export default function SettingsScreen({ navigation }: any) {
     const [completedCount, setCompletedCount] = useState(0);
     const [globalRank, setGlobalRank] = useState(0);
     const [showLanguageModal, setShowLanguageModal] = useState(false);
+    const [onLeaderboard, setOnLeaderboard] = useState(false);
 
     const languages = [
         { code: 'en', name: 'English', flag: '🇺🇸' },
@@ -72,6 +81,13 @@ export default function SettingsScreen({ navigation }: any) {
         setNotificationsEnabledState(notifEnabled);
 
         if (isSignedIn && user) {
+            const consent = await getLeaderboardConsent(user.uid);
+            setOnLeaderboard(consent === 'granted');
+        } else {
+            setOnLeaderboard(false);
+        }
+
+        if (isSignedIn && user) {
             try {
                 const rankData = await getUserRank(user.uid);
                 setGlobalRank(rankData.rank);
@@ -87,6 +103,47 @@ export default function SettingsScreen({ navigation }: any) {
     const handleNotificationsToggle = (value: boolean) => {
         setNotificationsEnabledState(value);
         setNotificationsEnabled(value);
+    };
+
+    // Guideline 5.1.2: the player controls whether they appear publicly.
+    const handleLeaderboardToggle = async (value: boolean) => {
+        if (!user) return;
+        setOnLeaderboard(value);
+        await setLeaderboardConsent(user.uid, value ? 'granted' : 'denied');
+        if (value) {
+            const [s, streak, completed] = await Promise.all([
+                getUserScore(),
+                getUserStreak(),
+                getCompletedQuestions(),
+            ]);
+            await saveUserScore(
+                user.uid,
+                user.displayName || '',
+                user.photoURL || '',
+                s,
+                completed.length,
+                completed.length,
+                streak,
+            ).catch(() => { });
+        } else {
+            // Opting out removes them from the server, not just from view.
+            await deleteUserData(user.uid).catch(() => { });
+            setGlobalRank(0);
+        }
+        loadData();
+    };
+
+    const openPrivacyPolicy = () => {
+        Linking.openURL(PRIVACY_POLICY_URL).catch(() => { });
+    };
+
+    // User-initiated only. Custom rating prompts are disallowed on iOS (5.6.1).
+    const openRateApp = () => {
+        const url =
+            Platform.OS === 'ios'
+                ? `https://apps.apple.com/app/id${IOS_APP_STORE_ID}?action=write-review`
+                : 'https://play.google.com/store/apps/details?id=com.devuniverse';
+        Linking.openURL(url).catch(() => { });
     };
 
     const handleSignOut = () => {
@@ -291,6 +348,16 @@ export default function SettingsScreen({ navigation }: any) {
                         isSwitch
                         iconColor="#FF6B9D"
                     />
+                    {isSignedIn && (
+                        <SettingRow
+                            icon="emoji-events"
+                            label={t('settings.show_on_leaderboard', { defaultValue: 'Show me on Global Leaderboard' })}
+                            value={onLeaderboard}
+                            onToggle={handleLeaderboardToggle}
+                            isSwitch
+                            iconColor="#FFD700"
+                        />
+                    )}
                     <TouchableOpacity onPress={() => setShowLanguageModal(true)}>
                         <SettingRow
                             icon="language"
@@ -306,6 +373,20 @@ export default function SettingsScreen({ navigation }: any) {
                     <Text style={[styles.sectionTitle, { color: colors.textMuted }]}>{t('settings.about')}</Text>
                     <SettingRow icon="info-outline" label={t('settings.version')} rightText={APP_VERSION} iconColor={colors.textSecondary} />
                     <SettingRow icon="functions" label={t('settings.app')} rightText={APP_NAME} iconColor={colors.primary} />
+                    <TouchableOpacity onPress={openPrivacyPolicy}>
+                        <SettingRow
+                            icon="privacy-tip"
+                            label={t('settings.privacy_policy', { defaultValue: 'Privacy Policy' })}
+                            iconColor="#00BCD4"
+                        />
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={openRateApp}>
+                        <SettingRow
+                            icon="star-rate"
+                            label={t('settings.rate_app', { defaultValue: 'Rate MathIQ' })}
+                            iconColor="#FFC107"
+                        />
+                    </TouchableOpacity>
 
                 </View>
 

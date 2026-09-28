@@ -332,7 +332,7 @@
     <span class="platform-pill">🤖 &nbsp;Android</span>
     <span class="platform-pill">🍏 &nbsp;iOS</span>
   </div>
-  <div class="badge-updated">Last Updated: September 17, 2026</div>
+  <div class="badge-updated">Last Updated: September 28, 2026</div>
 </div>
 
 <!-- MAIN CONTENT -->
@@ -354,7 +354,8 @@
     <div class="item-list">
       <div class="item">
         <div class="item-dot"></div>
-        <div class="item-text"><strong>Account Information:</strong> When you sign in using Google Sign-In, we receive your name, email address, and profile picture. When you sign in using Sign in with Apple, we receive your name and email address (or a private relay email address if you choose to hide your email; Apple does not share a profile picture). This is used to personalize your experience, sync progress across devices, and display your name on the global leaderboard.</div>
+        <div class="item-text"><strong>Account Information:</strong> When you sign in using Google Sign-In, we receive your name, email address, and profile picture. When you sign in using Sign in with Apple, we receive your name and email address (or a private relay email address if you choose to hide your email; Apple does not share a profile picture). This is used to sign you in and personalize your experience. Your email address is never shown to other players or uploaded to the leaderboard.</div></div>
+      <div class="item"><div class="item-dot"></div><div class="item-text"><strong>Global Leaderboard (opt-in):</strong> After you sign in, the App asks whether you want to join the global leaderboard. Only if you agree, your display name, profile picture and score/streak are uploaded to our server (Google Firebase Firestore) and shown publicly to other MathIQ players. If you choose “Not now”, nothing is uploaded to the leaderboard. You can turn this on or off at any time in Settings → “Show me on Global Leaderboard”; turning it off deletes your leaderboard entry from our server.</div>
       </div>
     </div>
 
@@ -411,7 +412,7 @@
       <div class="item"><div class="item-dot"></div><div class="item-text">To provide and maintain the App's functionality.</div></div>
       <div class="item"><div class="item-dot"></div><div class="item-text">To personalize your user experience (e.g., displaying your name).</div></div>
       <div class="item"><div class="item-dot"></div><div class="item-text">To manage your account and sync progress across devices.</div></div>
-      <div class="item"><div class="item-dot"></div><div class="item-text">To display global leaderboards.</div></div>
+      <div class="item"><div class="item-dot"></div><div class="item-text">To display the global leaderboard (only for players who opt in).</div></div>
       <div class="item"><div class="item-dot"></div><div class="item-text">To show relevant advertisements via AdMob.</div></div>
       <div class="item"><div class="item-dot"></div><div class="item-text">To send notifications and updates (if enabled).</div></div>
       <div class="item"><div class="item-dot"></div><div class="item-text">To improve the App based on usage patterns.</div></div>
@@ -470,7 +471,7 @@
     <div class="item-list">
       <div class="item"><div class="item-dot"></div><div class="item-text"><strong>Permissions:</strong> You can manage app permissions (like notifications and ad tracking) through your device settings.</div></div>
       <div class="item"><div class="item-dot"></div><div class="item-text"><strong>Sign Out:</strong> You can sign out of your Google or Apple account within the App at any time.</div></div>
-      <div class="item"><div class="item-dot"></div><div class="item-text"><strong>Data Deletion:</strong> If you wish to have your account and associated data deleted from our Firebase database, please contact us using the details below.</div></div>
+      <div class="item"><div class="item-dot"></div><div class="item-text"><strong>Data Deletion:</strong> You can permanently delete your account and all associated data at any time in the App via Settings → Delete Account. This removes your leaderboard entry and your sign-in account from our Firebase database (and, for Sign in with Apple, revokes the App’s access to your Apple ID). You can also contact us using the details below to request deletion.</div></div>
     </div>
   </div>
 
@@ -506,7 +507,7 @@
 
 <!-- FOOTER -->
 <footer>
-  <strong>MathIQ</strong> &nbsp;·&nbsp; Privacy Policy &nbsp;·&nbsp; Last Updated September 17, 2026<br/>
+  <strong>MathIQ</strong> &nbsp;·&nbsp; Privacy Policy &nbsp;·&nbsp; Last Updated September 28, 2026<br/>
   <span style="margin-top:6px;display:inline-block">© 2026 MathIQ. All rights reserved.</span>
 </footer>
 

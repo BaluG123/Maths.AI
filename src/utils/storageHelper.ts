@@ -123,3 +123,36 @@ export async function getCurrentLevel(): Promise<number> {
 export async function setCurrentLevel(level: number): Promise<void> {
     await AsyncStorage.setItem(STORAGE_KEYS.CURRENT_LEVEL, String(level));
 }
+
+// ---- Global leaderboard consent (Guideline 5.1.2) ----
+//
+// Nothing about a player is uploaded to the public leaderboard until they
+// explicitly opt in. Consent is stored per account so a different user
+// signing in on the same device is asked again.
+
+export type LeaderboardConsent = 'granted' | 'denied' | null;
+
+export async function getLeaderboardConsent(userId: string): Promise<LeaderboardConsent> {
+    try {
+        const val = await AsyncStorage.getItem(STORAGE_KEYS.LEADERBOARD_CONSENT_PREFIX + userId);
+        return val === 'granted' || val === 'denied' ? val : null;
+    } catch {
+        return null;
+    }
+}
+
+export async function setLeaderboardConsent(userId: string, consent: 'granted' | 'denied'): Promise<void> {
+    try {
+        await AsyncStorage.setItem(STORAGE_KEYS.LEADERBOARD_CONSENT_PREFIX + userId, consent);
+    } catch (e) {
+        console.warn('Failed to save leaderboard consent:', e);
+    }
+}
+
+export async function clearLeaderboardConsent(userId: string): Promise<void> {
+    try {
+        await AsyncStorage.removeItem(STORAGE_KEYS.LEADERBOARD_CONSENT_PREFIX + userId);
+    } catch {
+        // ignore
+    }
+}
